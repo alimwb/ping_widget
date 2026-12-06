@@ -175,6 +175,7 @@ unsafe extern "system" {
     pub fn GetModuleHandleW(lp_module_name: *const u16) -> HINSTANCE;
     pub fn GlobalAlloc(u_flags: u32, dw_bytes: usize) -> HANDLE;
     pub fn GlobalFree(h_mem: HANDLE) -> HANDLE;
+    pub fn GlobalSize(h_mem: HANDLE) -> usize;
     pub fn GlobalLock(h_mem: HANDLE) -> *mut c_void;
     pub fn GlobalUnlock(h_mem: HANDLE) -> i32;
 }
@@ -532,14 +533,10 @@ pub unsafe fn read_clipboard_text(hwnd: HWND) -> Option<String> {
     let result = if !handle.is_null() {
         let ptr = unsafe { GlobalLock(handle) } as *const u16;
         if !ptr.is_null() {
-            let mut len = 0usize;
-            while unsafe { *ptr.add(len) } != 0 && len < 128 {
-                len += 1;
-            }
-            let slice = unsafe { std::slice::from_raw_parts(ptr, len) };
-            let text = String::from_utf16_lossy(slice);
+            let bytes = unsafe { GlobalSize(handle) };
+            let text = unsafe { decode_clipboard_text(ptr, bytes) };
             unsafe { GlobalUnlock(handle) };
-            Some(text)
+            text
         } else {
             None
         }
@@ -548,6 +545,20 @@ pub unsafe fn read_clipboard_text(hwnd: HWND) -> Option<String> {
     };
     unsafe { CloseClipboard() };
     result
+}
+
+// The caller keeps the clipboard block locked and supplies its size in bytes.
+unsafe fn decode_clipboard_text(ptr: *const u16, bytes: usize) -> Option<String> {
+    let limit = (bytes / size_of::<u16>()).min(128);
+    if limit == 0 {
+        return None;
+    }
+    let mut len = 0;
+    while len < limit && unsafe { *ptr.add(len) } != 0 {
+        len += 1;
+    }
+    let text = unsafe { std::slice::from_raw_parts(ptr, len) };
+    Some(String::from_utf16_lossy(text))
 }
 
 pub unsafe fn compute_taskbar_pos() -> (i32, i32) {
@@ -593,4 +604,34 @@ pub unsafe fn compute_popup_pos(bar_hwnd: HWND) -> (i32, i32) {
         .max(tb_rect.left + 12);
     let y = (tb_rect.top - POPUP_H - 10).max(12);
     (x, y)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decode_clipboard_text;
+
+    #[test]
+    fn clipboard_text_respects_allocation_and_paste_limit() {
+        let data = [u16::from(b'x'); 130];
+        let cases = [
+            (0, None),
+            (1, None),
+            (5, Some(2)),
+            (256, Some(128)),
+            (260, Some(128)),
+        ];
+        for (bytes, expected) in cases {
+            let text = unsafe { decode_clipboard_text(data.as_ptr(), bytes) };
+            assert_eq!(text, expected.map(|n| "x".repeat(n)));
+        }
+    }
+
+    #[test]
+    fn clipboard_text_stops_at_first_nul() {
+        let data = [0x03a9, 0, 0x41];
+        assert_eq!(
+            unsafe { decode_clipboard_text(data.as_ptr(), std::mem::size_of_val(&data)) }.as_deref(),
+            Some("Ω")
+        );
+    }
 }
