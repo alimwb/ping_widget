@@ -1,6 +1,6 @@
 [package]
 name = "ping_widget"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 description = "Ultra-lightweight, zero-dependency Rust taskbar ping monitor with live history dashboard, dual router/internet diagnostics, custom ICMP/TCP servers, and OS-aware Dark/Light theme."
 license = "MIT"
