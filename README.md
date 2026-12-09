@@ -17,10 +17,11 @@ An ultra-lightweight, **zero-dependency** Rust application that docks cleanly on
 ## ✨ Features
 
 - **Zero External Dependencies:** Compiles offline in under 1 second into a tiny native binary with minimal RAM and CPU usage.
-- **Taskbar-Docked Pill (Windows):** Sits neatly next to the system tray/clock without blocking any application windows, with a subtle blue indicator dot whenever a new update is available.
+- **Taskbar-Docked Pill & Blink Alert (Windows):** Sits neatly next to the system tray/clock without blocking any windows, flashes red smoothly when internet drops (`OFFLINE`) or spikes (`>180 ms`), and shows a blue indicator dot whenever a new update is available.
 - **Screenshot-Ready History Dashboard:** Click the taskbar bar to open a live dashboard with:
-  - **AVG**, **MIN / MAX**, **JITTER**, and **PACKET LOSS %** metrics
-  - **80-sample color-coded history chart** (`≤100 ms` Green, `101–180 ms` Yellow, `>180 ms / Drop` Red)
+  - **AVG**, **MIN / MAX**, **JITTER**, **PACKET LOSS %**, and **Drop Count + Last Drop Time** (`Drops: 1 • Last 09:42`)
+  - **Live Multi-Server Comparison:** Every server card continuously shows its own live latency (`43ms`, `51ms`, `67ms`) so you can tell at a glance whether a spike affects one server or your entire connection
+  - **80-sample color-coded history chart** (`≤100 ms` Green, `101–180 ms` Yellow, `>180 ms / Drop` Red) with one-click **`Pause / Resume`** to freeze the chart for screenshots
   - **One-click `Copy` button** to copy the dashboard image directly to your clipboard (`Ctrl+V` into Telegram, WhatsApp, Discord, etc.)
 - **Dual-Ping Diagnostics (Router vs. Internet):** Automatically detects your default gateway/router and pings it alongside your internet target to distinguish **Wi-Fi/Modem lag** from **ISP lag**.
 - **Custom Servers (ICMP & TCP Port Ping):** Add your own IP, domain, or `host:port` (e.g., `1.1.1.1:443`, `myserver.ir:22`) right from the dashboard (or `[a]` on Linux/macOS). Saved automatically.
@@ -42,22 +43,25 @@ An ultra-lightweight, **zero-dependency** Rust application that docks cleanly on
 |---|---|
 | **Left Click** on taskbar pill | Toggle History & Server Dashboard |
 | **Left Drag** on taskbar pill | Move the pill freely |
-| **Right Click** on taskbar pill | Quick menu (Dashboard, Servers, Theme, Run at Startup, Install/Uninstall, Check/Install Updates, Snap to Taskbar, Exit) |
+| **Right Click** on taskbar pill | Quick menu (Dashboard, Pause/Resume, Servers, Theme, Run at Startup, Taskbar Blink Alert, Install, Check/Install Updates, Snap to Taskbar, Exit) |
+| **`Pause` / `Resume`** in dashboard | Freeze or resume the live chart & ping sampling (ideal for taking screenshots) |
 | **`+ Add Server`** in dashboard | Type or `Ctrl+V` an IP, domain, or `host:port`, press `Enter` |
 | **`Copy`** in dashboard | Copy a clean screenshot of the dashboard to clipboard |
-| **`Install on PC` / `Uninstall`** | Switch between Portable and Installed mode cleanly |
+| **`Install on PC`** (Portable) | Install per-user cleanly (uninstall anytime from Windows Installed Apps or Start Menu) |
 | **`Check Update` / `Update vX.Y.Z ↓`** | Check GitHub Releases or download, verify SHA-256, update & restart |
 | **`Startup: ON / OFF`** | Toggle automatic launch when Windows starts |
 
 ### macOS & Linux (Interactive Terminal Dashboard)
 | Key | Action |
 |---|---|
-| **`1` – `6`** | Switch active server |
+| **`1` – `6`** | Switch active server (each tab displays its live latency) |
+| **`p`** | Pause / Resume chart & ping monitoring |
+| **`b`** | Toggle visual Alert Blink on drops / high latency |
 | **`a`** | Add custom IP, domain, or `host:port` |
 | **`d`** | Remove active custom server |
-| **`c`** | Clear ping history |
+| **`c`** | Clear ping history & drop counter |
 | **`s`** | Toggle Run at Startup (macOS LaunchAgent / Linux XDG Autostart) |
-| **`i`** | Install to `~/.local/bin` (with launcher) or Uninstall |
+| **`i`** | Install to `~/.local/bin` with launcher (Portable mode) |
 | **`u`** | Check for updates, or download, verify SHA-256, update & restart |
 | **`q`** | Quit cleanly |
 
