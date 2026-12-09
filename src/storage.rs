@@ -35,20 +35,30 @@ pub fn windows_install_dir() -> Option<PathBuf> {
 /// - Otherwise -> Portable.
 pub fn detect_run_mode_for(exe_path: &Path) -> RunMode {
     if let Some(dir) = exe_path.parent() {
-        if dir.join("portable.flag").exists() {
+        if !dir.as_os_str().is_empty() && dir.join("portable.flag").exists() {
             return RunMode::Portable;
         }
-        let lower = dir.to_string_lossy().to_ascii_lowercase();
-        if lower.contains("\\programs\\pingwidget")
-            || lower.contains("\\program files\\pingwidget")
-            || lower.contains("\\program files (x86)\\pingwidget")
-            || lower.starts_with("/usr/")
-            || lower.starts_with("/opt/")
-            || lower.contains("/applications/")
-        {
-            return RunMode::Installed;
-        }
     }
+
+    let normalized = exe_path
+        .to_string_lossy()
+        .replace('\\', "/")
+        .to_ascii_lowercase();
+    let dir_str = match normalized.rfind('/') {
+        Some(idx) => &normalized[..idx],
+        None => "",
+    };
+
+    if dir_str.contains("/programs/pingwidget")
+        || dir_str.contains("/program files/pingwidget")
+        || dir_str.contains("/program files (x86)/pingwidget")
+        || dir_str.starts_with("/usr/")
+        || dir_str.starts_with("/opt/")
+        || dir_str.contains("/applications/")
+    {
+        return RunMode::Installed;
+    }
+
     RunMode::Portable
 }
 
@@ -190,6 +200,20 @@ mod tests {
         assert_eq!(
             detect_run_mode_for(Path::new(r"C:\Program Files\PingWidget\ping_widget.exe")),
             RunMode::Installed
+        );
+        assert_eq!(
+            detect_run_mode_for(Path::new("/usr/local/bin/ping_widget")),
+            RunMode::Installed
+        );
+        assert_eq!(
+            detect_run_mode_for(Path::new(
+                "/Applications/PingWidget.app/Contents/MacOS/ping_widget"
+            )),
+            RunMode::Installed
+        );
+        assert_eq!(
+            detect_run_mode_for(Path::new("/home/demo/Downloads/ping_widget")),
+            RunMode::Portable
         );
     }
 }
