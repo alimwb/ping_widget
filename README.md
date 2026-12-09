@@ -1,4 +1,8 @@
-# 🦀 Ping Widget — Lightweight Taskbar & Terminal Internet Monitor
+<p align="center">
+  <img src="assets/icon.png" alt="Ping Widget Logo" width="96" height="96" />
+</p>
+
+<h1 align="center">Ping Widget — Lightweight Taskbar & Terminal Internet Monitor</h1>
 
 An ultra-lightweight, **zero-dependency** Rust application that docks cleanly onto your **Windows Taskbar** and runs as a full-featured interactive terminal dashboard on **macOS & Linux**, so you can immediately tell whether slowness is caused by your **Wi-Fi/Modem** or your **ISP/Internet**.
 
@@ -32,8 +36,8 @@ An ultra-lightweight, **zero-dependency** Rust application that docks cleanly on
   - Downloads the official release for your OS/architecture, verifies its **SHA-256 checksum** against `SHA256SUMS.txt` using a pure-Rust FIPS 180-4 implementation, updates in place, and restarts automatically.
 - **Installable OR Portable (All Platforms):**
   - **Windows:** Standard Inno Setup installer (`setup.exe`, no Admin required) with Start Menu shortcuts, Add/Remove Programs uninstaller, and Startup checkbox — OR Portable ZIP (`portable.zip`) with `portable.flag` and one-click **Install on PC** / **Uninstall** right inside the dashboard.
-  - **macOS:** Run portable anywhere, or install per-user (`[i]` or `--install`) to `~/.local/bin/ping_widget`, `~/Applications/Ping Widget.command`, and native **LaunchAgent** startup (`~/Library/LaunchAgents/com.alimwb.pingwidget.plist`).
-  - **Linux:** Run portable anywhere, or install per-user (`[i]` or `--install`) to `~/.local/bin/ping_widget`, desktop launcher (`~/.local/share/applications/ping-widget.desktop`), and **XDG Autostart** (`~/.config/autostart/ping-widget.desktop`).
+  - **macOS:** Run portable anywhere, or install per-user (`[i]` or `--install`) to `~/.local/bin/ping_widget`, native **`~/Applications/Ping Widget.app`** bundle (with `AppIcon.icns`), and **LaunchAgent** startup (`~/Library/LaunchAgents/com.alimwb.pingwidget.plist`).
+  - **Linux:** Run portable anywhere, or install per-user (`[i]` or `--install`) to `~/.local/bin/ping_widget`, desktop launcher + app icon (`~/.local/share/applications/ping-widget.desktop`), and **XDG Autostart** (`~/.config/autostart/ping-widget.desktop`).
 - **Run at Startup (`Startup: ON / OFF`):** Toggle automatic launch on login directly from the UI, right-click menu, or CLI on Windows, macOS, and Linux.
 
 ## 🖱️ Controls
@@ -80,6 +84,12 @@ ping_widget --version              # Print current version
 ## 🏗️ Architecture
 
 ```text
+assets/
+├── icon.svg                   # Master vector logo
+├── icon.png                   # 512×512 PNG logo (README & Linux desktop icon)
+├── icon.ico                   # Multi-resolution Windows icon (16px–256px)
+└── icon.icns                  # macOS app bundle icon (128px–512px)
+build.rs                       # Zero-dependency PE/COFF icon embedder for Windows
 src/
 ├── main.rs                    # Entry point
 ├── config.rs                  # Thresholds, theme palettes (Dark/Light), server models
