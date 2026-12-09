@@ -1,10 +1,11 @@
-/// Native per-user installer, uninstaller, and Startup manager for macOS and Linux
+/// Native per-user installer, uninstaller, app icon, and Startup manager for macOS and Linux
 /// (no root/sudo privileges required).
 ///
 /// - Binary install location: `~/.local/bin/ping_widget`
+/// - Linux app icon:          `~/.local/share/icons/hicolor/512x512/apps/ping-widget.png`
 /// - Linux app shortcut:      `~/.local/share/applications/ping-widget.desktop`
 /// - Linux Startup (XDG):     `~/.config/autostart/ping-widget.desktop`
-/// - macOS app shortcut:      `~/Applications/Ping Widget.command`
+/// - macOS app bundle:        `~/Applications/Ping Widget.app` (with `AppIcon.icns`)
 /// - macOS Startup:           `~/Library/LaunchAgents/com.alimwb.pingwidget.plist`
 
 use std::fs;
@@ -13,6 +14,12 @@ use std::path::{Path, PathBuf};
 
 #[cfg(target_os = "macos")]
 use std::process::Command;
+
+#[cfg(target_os = "macos")]
+const APP_ICON_ICNS: &[u8] = include_bytes!("../../../assets/icon.icns");
+
+#[cfg(not(target_os = "macos"))]
+const APP_ICON_PNG: &[u8] = include_bytes!("../../../assets/icon.png");
 
 fn home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").map(PathBuf::from)
@@ -47,18 +54,37 @@ fn startup_entry_path() -> Option<PathBuf> {
 }
 
 #[cfg(target_os = "macos")]
-fn launcher_shortcut_path() -> Option<PathBuf> {
+fn macos_app_bundle_path() -> Option<PathBuf> {
+    Some(home_dir()?.join("Applications").join("Ping Widget.app"))
+}
+
+#[cfg(target_os = "macos")]
+fn legacy_macos_command_path() -> Option<PathBuf> {
     Some(home_dir()?.join("Applications").join("Ping Widget.command"))
 }
 
 #[cfg(not(target_os = "macos"))]
-fn launcher_shortcut_path() -> Option<PathBuf> {
+fn linux_desktop_entry_path() -> Option<PathBuf> {
     Some(
         home_dir()?
             .join(".local")
             .join("share")
             .join("applications")
             .join("ping-widget.desktop"),
+    )
+}
+
+#[cfg(not(target_os = "macos"))]
+fn linux_icon_path() -> Option<PathBuf> {
+    Some(
+        home_dir()?
+            .join(".local")
+            .join("share")
+            .join("icons")
+            .join("hicolor")
+            .join("512x512")
+            .join("apps")
+            .join("ping-widget.png"),
     )
 }
 
@@ -133,6 +159,7 @@ pub fn set_startup_enabled_for_path(enable: bool, exe_path: &Path) -> Result<(),
              Type=Application\n\
              Name=Ping Widget\n\
              Comment=Lightweight Internet Ping Monitor\n\
+             Icon=ping-widget\n\
              Exec=\"{}\"\n\
              Terminal=true\n\
              X-GNOME-Autostart-enabled=true\n",
@@ -158,35 +185,83 @@ pub fn set_startup_enabled(enable: bool) -> Result<(), String> {
 }
 
 fn create_launcher_shortcut(target_exe: &Path) {
-    let Some(shortcut) = launcher_shortcut_path() else {
-        return;
-    };
-    if let Some(parent) = shortcut.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-
     #[cfg(target_os = "macos")]
     {
+        if let Some(legacy) = legacy_macos_command_path() {
+            let _ = fs::remove_file(legacy);
+        }
+        let Some(app_dir) = macos_app_bundle_path() else {
+            return;
+        };
+        let macos_dir = app_dir.join("Contents").join("MacOS");
+        let res_dir = app_dir.join("Contents").join("Resources");
+        if fs::create_dir_all(&macos_dir).is_err() || fs::create_dir_all(&res_dir).is_err() {
+            return;
+        }
+
+        let version = env!("CARGO_PKG_VERSION");
+        let info_plist = format!(
+            r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleName</key>
+    <string>Ping Widget</string>
+    <key>CFBundleDisplayName</key>
+    <string>Ping Widget</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.alimwb.pingwidget</string>
+    <key>CFBundleVersion</key>
+    <string>{version}</string>
+    <key>CFBundleShortVersionString</key>
+    <string>{version}</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleExecutable</key>
+    <string>ping-widget-launcher</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
+</dict>
+</plist>
+"#
+        );
+        let _ = fs::write(app_dir.join("Contents").join("Info.plist"), info_plist);
+        let _ = fs::write(res_dir.join("AppIcon.icns"), APP_ICON_ICNS);
+
         let escaped = target_exe.display().to_string().replace('"', "\\\"");
-        let script = format!("#!/bin/sh\nexec \"{escaped}\" \"$@\"\n");
-        if fs::write(&shortcut, script).is_ok() {
-            let _ = fs::set_permissions(&shortcut, fs::Permissions::from_mode(0o755));
+        let launcher_script = format!("#!/bin/sh\nexec /usr/bin/open -a Terminal \"{escaped}\"\n");
+        let launcher_path = macos_dir.join("ping-widget-launcher");
+        if fs::write(&launcher_path, launcher_script).is_ok() {
+            let _ = fs::set_permissions(&launcher_path, fs::Permissions::from_mode(0o755));
         }
     }
 
     #[cfg(not(target_os = "macos"))]
     {
-        let content = format!(
-            "[Desktop Entry]\n\
-             Type=Application\n\
-             Name=Ping Widget\n\
-             Comment=Lightweight Internet Ping Monitor\n\
-             Exec=\"{}\"\n\
-             Terminal=true\n\
-             Categories=Network;Monitor;Utility;\n",
-            target_exe.display()
-        );
-        let _ = fs::write(&shortcut, content);
+        if let Some(icon_dst) = linux_icon_path() {
+            if let Some(parent) = icon_dst.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            let _ = fs::write(&icon_dst, APP_ICON_PNG);
+        }
+
+        if let Some(shortcut) = linux_desktop_entry_path() {
+            if let Some(parent) = shortcut.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            let content = format!(
+                "[Desktop Entry]\n\
+                 Type=Application\n\
+                 Name=Ping Widget\n\
+                 Comment=Lightweight Internet Ping Monitor\n\
+                 Icon=ping-widget\n\
+                 Exec=\"{}\"\n\
+                 Terminal=true\n\
+                 Categories=Network;Monitor;Utility;\n",
+                target_exe.display()
+            );
+            let _ = fs::write(&shortcut, content);
+        }
     }
 }
 
@@ -248,8 +323,24 @@ pub fn install_to_system(enable_startup: bool) -> Result<(PathBuf, bool), String
 pub fn uninstall_from_system() -> Result<(), String> {
     let _ = set_startup_enabled(false);
 
-    if let Some(shortcut) = launcher_shortcut_path() {
-        let _ = fs::remove_file(shortcut);
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(app_dir) = macos_app_bundle_path() {
+            let _ = fs::remove_dir_all(app_dir);
+        }
+        if let Some(legacy) = legacy_macos_command_path() {
+            let _ = fs::remove_file(legacy);
+        }
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        if let Some(shortcut) = linux_desktop_entry_path() {
+            let _ = fs::remove_file(shortcut);
+        }
+        if let Some(icon) = linux_icon_path() {
+            let _ = fs::remove_file(icon);
+        }
     }
 
     if let Some(bin) = installed_binary_path() {

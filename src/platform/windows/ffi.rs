@@ -269,6 +269,7 @@ unsafe extern "system" {
         u_flags: u32,
     ) -> i32;
     pub fn ShowWindow(hwnd: HWND, n_cmd_show: i32) -> i32;
+    pub fn LoadIconW(h_instance: HINSTANCE, lp_icon_name: *const u16) -> HICON;
     pub fn LoadCursorW(h_instance: HINSTANCE, lp_cursor_name: *const u16) -> HCURSOR;
     pub fn SetLayeredWindowAttributes(hwnd: HWND, cr_key: u32, b_alpha: u8, dw_flags: u32) -> i32;
     pub fn SetWindowRgn(hwnd: HWND, hrgn: HRGN, b_redraw: i32) -> i32;

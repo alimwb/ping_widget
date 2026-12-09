@@ -895,6 +895,7 @@ pub fn run() {
 
     unsafe {
         let h_instance = GetModuleHandleW(null());
+        let app_icon = LoadIconW(h_instance, 1usize as *const u16);
         let cursor = LoadCursorW(null_mut(), IDC_ARROW as *const u16);
 
         let bar_class = to_wide("RustPingTaskbarBarClass");
@@ -906,7 +907,7 @@ pub fn run() {
             cb_cls_extra: 0,
             cb_wnd_extra: 0,
             h_instance,
-            h_icon: null_mut(),
+            h_icon: app_icon,
             h_cursor: cursor,
             hbr_background: null_mut(),
             lpsz_menu_name: null(),
@@ -919,7 +920,7 @@ pub fn run() {
             cb_cls_extra: 0,
             cb_wnd_extra: 0,
             h_instance,
-            h_icon: null_mut(),
+            h_icon: app_icon,
             h_cursor: cursor,
             hbr_background: null_mut(),
             lpsz_menu_name: null(),

@@ -1,7 +1,7 @@
 ; Inno Setup Script for Ping Widget (Per-User Installer — No Admin Required)
 
 #ifndef AppVersion
-  #define AppVersion "0.4.1"
+  #define AppVersion "0.4.2"
 #endif
 #ifndef SourceExe
   #define SourceExe "..\target\release\ping_widget.exe"
@@ -18,6 +18,8 @@ DefaultDirName={localappdata}\Programs\PingWidget
 DefaultGroupName=Ping Widget
 DisableProgramGroupPage=yes
 PrivilegesRequired=lowest
+SetupIconFile=..\assets\icon.ico
+UninstallDisplayIcon={app}\ping_widget.exe
 OutputDir=..\dist
 OutputBaseFilename=ping-widget-windows-x86_64-setup
 Compression=lzma2
