@@ -11,7 +11,7 @@ pub const YELLOW_MAX_MS: u32 = 180;
 pub const BAR_W: i32 = 138;
 pub const BAR_H: i32 = 38;
 pub const POPUP_W: i32 = 450;
-pub const POPUP_H: i32 = 418;
+pub const POPUP_H: i32 = 450;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ServerTarget {

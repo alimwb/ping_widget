@@ -1,6 +1,6 @@
 use crate::config::{ServerTarget, ThemeMode};
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 pub struct SavedConfig {
     pub theme: ThemeMode,
@@ -16,8 +16,69 @@ impl Default for SavedConfig {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RunMode {
+    Portable,
+    Installed,
+}
+
+/// Returns the canonical per-user installation directory on Windows (`%LOCALAPPDATA%\Programs\PingWidget`).
+#[cfg(target_os = "windows")]
+pub fn windows_install_dir() -> Option<PathBuf> {
+    let local_app_data = std::env::var_os("LOCALAPPDATA")?;
+    Some(PathBuf::from(local_app_data).join("Programs").join("PingWidget"))
+}
+
+/// Determines whether the current executable is running in Installed or Portable mode.
+/// - If `portable.flag` exists next to the executable -> always Portable.
+/// - On Windows, if running from `Programs\PingWidget` or `Program Files` -> Installed.
+/// - Otherwise -> Portable.
+pub fn detect_run_mode_for(exe_path: &Path) -> RunMode {
+    if let Some(dir) = exe_path.parent() {
+        if dir.join("portable.flag").exists() {
+            return RunMode::Portable;
+        }
+        let lower = dir.to_string_lossy().to_ascii_lowercase();
+        if lower.contains("\\programs\\pingwidget")
+            || lower.contains("\\program files\\pingwidget")
+            || lower.contains("\\program files (x86)\\pingwidget")
+            || lower.starts_with("/usr/")
+            || lower.starts_with("/opt/")
+            || lower.contains("/applications/")
+        {
+            return RunMode::Installed;
+        }
+    }
+    RunMode::Portable
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+pub fn current_run_mode() -> RunMode {
+    std::env::current_exe()
+        .map(|p| detect_run_mode_for(&p))
+        .unwrap_or(RunMode::Portable)
+}
+
 fn config_path() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
+    let mode = detect_run_mode_for(&exe);
+
+    if mode == RunMode::Installed {
+        #[cfg(target_os = "windows")]
+        if let Some(app_data) = std::env::var_os("APPDATA") {
+            let dir = PathBuf::from(app_data).join("PingWidget");
+            let _ = fs::create_dir_all(&dir);
+            return Some(dir.join("config.txt"));
+        }
+
+        #[cfg(not(target_os = "windows"))]
+        if let Some(home) = std::env::var_os("HOME") {
+            let dir = PathBuf::from(home).join(".config").join("ping_widget");
+            let _ = fs::create_dir_all(&dir);
+            return Some(dir.join("config.txt"));
+        }
+    }
+
     let dir = exe.parent()?;
     Some(dir.join("ping_widget_config.txt"))
 }
@@ -112,5 +173,23 @@ mod tests {
         assert_eq!(parsed.custom_servers.len(), 1);
         assert_eq!(parsed.custom_servers[0].host, "185.10.20.30");
         assert_eq!(parsed.custom_servers[0].name, "My VPS");
+    }
+
+    #[test]
+    fn detects_portable_vs_installed_paths() {
+        assert_eq!(
+            detect_run_mode_for(Path::new(r"E:\Rust\ping_widget\ping_widget.exe")),
+            RunMode::Portable
+        );
+        assert_eq!(
+            detect_run_mode_for(Path::new(
+                r"C:\Users\demo\AppData\Local\Programs\PingWidget\ping_widget.exe"
+            )),
+            RunMode::Installed
+        );
+        assert_eq!(
+            detect_run_mode_for(Path::new(r"C:\Program Files\PingWidget\ping_widget.exe")),
+            RunMode::Installed
+        );
     }
 }

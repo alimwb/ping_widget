@@ -69,9 +69,18 @@ pub const SRCCOPY: u32 = 0x00CC_0020;
 
 const HKEY_CURRENT_USER: usize = 0x8000_0001;
 const KEY_SET_VALUE: u32 = 0x0002;
+const KEY_WRITE: u32 = 0x20006;
 const REG_SZ: u32 = 1;
+const REG_DWORD: u32 = 4;
 const RRF_RT_REG_DWORD: u32 = 0x0000_0010;
 const RRF_RT_REG_SZ: u32 = 0x0000_0002;
+const ERROR_ALREADY_EXISTS: u32 = 183;
+
+pub const MB_OK: u32 = 0x0000_0000;
+pub const MB_YESNO: u32 = 0x0000_0004;
+pub const MB_ICONINFORMATION: u32 = 0x0000_0040;
+pub const MB_ICONQUESTION: u32 = 0x0000_0020;
+pub const IDYES: i32 = 6;
 
 // ---------------- Win32 Types ----------------
 pub type HWND = *mut c_void;
@@ -178,6 +187,8 @@ unsafe extern "system" {
     pub fn GlobalSize(h_mem: HANDLE) -> usize;
     pub fn GlobalLock(h_mem: HANDLE) -> *mut c_void;
     pub fn GlobalUnlock(h_mem: HANDLE) -> i32;
+    fn CreateMutexW(lp_mutex_attributes: *const c_void, b_initial_owner: i32, lp_name: *const u16) -> HANDLE;
+    fn GetLastError() -> u32;
 }
 
 #[link(name = "advapi32")]
@@ -198,6 +209,17 @@ unsafe extern "system" {
         sam_desired: u32,
         phk_result: *mut usize,
     ) -> i32;
+    fn RegCreateKeyExW(
+        hkey: usize,
+        lp_sub_key: *const u16,
+        reserved: u32,
+        lp_class: *const u16,
+        dw_options: u32,
+        sam_desired: u32,
+        lp_security_attributes: *const c_void,
+        phk_result: *mut usize,
+        lpdw_disposition: *mut u32,
+    ) -> i32;
     fn RegSetValueExW(
         hkey: usize,
         lp_value_name: *const u16,
@@ -207,6 +229,7 @@ unsafe extern "system" {
         cb_data: u32,
     ) -> i32;
     fn RegDeleteValueW(hkey: usize, lp_value_name: *const u16) -> i32;
+    fn RegDeleteTreeW(hkey: usize, lp_sub_key: *const u16) -> i32;
     fn RegCloseKey(hkey: usize) -> i32;
 }
 
@@ -288,6 +311,7 @@ unsafe extern "system" {
     pub fn CloseClipboard() -> i32;
     pub fn GetDC(hwnd: HWND) -> HDC;
     pub fn ReleaseDC(hwnd: HWND, hdc: HDC) -> i32;
+    pub fn MessageBoxW(hwnd: HWND, lp_text: *const u16, lp_caption: *const u16, u_type: u32) -> i32;
 }
 
 #[link(name = "gdi32")]
@@ -395,8 +419,101 @@ pub fn is_startup_enabled() -> bool {
     status == 0 && size > 0
 }
 
-/// Enables or disables automatic launch on Windows login (HKCU Run registry key).
-pub fn set_startup_enabled(enable: bool) {
+/// Acquires a named Windows mutex so only one instance of Ping Widget runs at a time.
+/// Returns `true` if this is the first instance, `false` if another instance is already running.
+pub fn acquire_single_instance() -> bool {
+    let name = to_wide("Local\\RustPingWidgetSingleInstance");
+    let handle = unsafe { CreateMutexW(null(), 0, name.as_ptr()) };
+    if handle.is_null() {
+        return true;
+    }
+    let err = unsafe { GetLastError() };
+    err != ERROR_ALREADY_EXISTS
+}
+
+pub fn show_message_box(title: &str, text: &str, flags: u32) -> i32 {
+    let t = to_wide(title);
+    let m = to_wide(text);
+    unsafe { MessageBoxW(null_mut(), m.as_ptr(), t.as_ptr(), flags) }
+}
+
+pub fn reg_write_hkcu_str(subkey: &str, name: &str, value: &str) -> bool {
+    let subkey_w = to_wide(subkey);
+    let name_w = to_wide(name);
+    let val_w = to_wide(value);
+    let mut hkey: usize = 0;
+    let st = unsafe {
+        RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            subkey_w.as_ptr(),
+            0,
+            null(),
+            0,
+            KEY_WRITE,
+            null(),
+            &mut hkey,
+            null_mut(),
+        )
+    };
+    if st != 0 {
+        return false;
+    }
+    let byte_len = (val_w.len() * std::mem::size_of::<u16>()) as u32;
+    let res = unsafe {
+        RegSetValueExW(
+            hkey,
+            name_w.as_ptr(),
+            0,
+            REG_SZ,
+            val_w.as_ptr().cast::<u8>(),
+            byte_len,
+        )
+    };
+    unsafe { RegCloseKey(hkey) };
+    res == 0
+}
+
+pub fn reg_write_hkcu_dword(subkey: &str, name: &str, value: u32) -> bool {
+    let subkey_w = to_wide(subkey);
+    let name_w = to_wide(name);
+    let mut hkey: usize = 0;
+    let st = unsafe {
+        RegCreateKeyExW(
+            HKEY_CURRENT_USER,
+            subkey_w.as_ptr(),
+            0,
+            null(),
+            0,
+            KEY_WRITE,
+            null(),
+            &mut hkey,
+            null_mut(),
+        )
+    };
+    if st != 0 {
+        return false;
+    }
+    let res = unsafe {
+        RegSetValueExW(
+            hkey,
+            name_w.as_ptr(),
+            0,
+            REG_DWORD,
+            (&value as *const u32).cast::<u8>(),
+            std::mem::size_of::<u32>() as u32,
+        )
+    };
+    unsafe { RegCloseKey(hkey) };
+    res == 0
+}
+
+pub fn reg_delete_hkcu_tree(subkey: &str) {
+    let subkey_w = to_wide(subkey);
+    unsafe { RegDeleteTreeW(HKEY_CURRENT_USER, subkey_w.as_ptr()) };
+}
+
+/// Enables or disables automatic launch on Windows login for a specific executable path.
+pub fn set_startup_enabled_for_path(enable: bool, exe_path: &std::path::Path) {
     let subkey = to_wide(STARTUP_SUBKEY);
     let value = to_wide(STARTUP_VALUE_NAME);
     let mut hkey: usize = 0;
@@ -415,26 +532,33 @@ pub fn set_startup_enabled(enable: bool) {
     }
 
     if enable {
-        if let Ok(exe) = std::env::current_exe() {
-            let quoted = format!("\"{}\"", exe.display());
-            let wide = to_wide(&quoted);
-            let byte_len = (wide.len() * std::mem::size_of::<u16>()) as u32;
-            unsafe {
-                RegSetValueExW(
-                    hkey,
-                    value.as_ptr(),
-                    0,
-                    REG_SZ,
-                    wide.as_ptr().cast::<u8>(),
-                    byte_len,
-                );
-            }
+        let quoted = format!("\"{}\"", exe_path.display());
+        let wide = to_wide(&quoted);
+        let byte_len = (wide.len() * std::mem::size_of::<u16>()) as u32;
+        unsafe {
+            RegSetValueExW(
+                hkey,
+                value.as_ptr(),
+                0,
+                REG_SZ,
+                wide.as_ptr().cast::<u8>(),
+                byte_len,
+            );
         }
     } else {
         unsafe { RegDeleteValueW(hkey, value.as_ptr()) };
     }
 
     unsafe { RegCloseKey(hkey) };
+}
+
+/// Enables or disables automatic launch on Windows login (HKCU Run registry key).
+pub fn set_startup_enabled(enable: bool) {
+    if let Ok(exe) = std::env::current_exe() {
+        set_startup_enabled_for_path(enable, &exe);
+    } else if !enable {
+        set_startup_enabled_for_path(false, std::path::Path::new(""));
+    }
 }
 
 /// Renders `draw_fn` into an off-screen 32-bit DIB and copies it to the Windows Clipboard as CF_DIB.

@@ -2,6 +2,7 @@ use crate::config::{GREEN_MAX_MS, MAX_HISTORY, MAX_SERVERS, POPUP_H, POPUP_W, YE
 use crate::platform::windows::ffi::*;
 use crate::platform::windows::ui::{create_ui_font, draw_dot, draw_line, draw_text, fill_round_rect};
 use crate::state::{AppState, PingStatus};
+use crate::storage::{RunMode, current_run_mode};
 
 pub enum PopupAction {
     SelectServer(usize),
@@ -12,7 +13,18 @@ pub enum PopupAction {
     CycleTheme,
     CopyScreenshot,
     ClearHistory,
+    ToggleStartup,
+    InstallToSystem,
+    UninstallFromSystem,
     Close,
+}
+
+const fn startup_toggle_rect() -> RECT {
+    RECT::new(POPUP_W - 122, POPUP_H - 36, POPUP_W - 16, POPUP_H - 12)
+}
+
+const fn install_btn_rect() -> RECT {
+    RECT::new(112, POPUP_H - 36, 214, POPUP_H - 12)
 }
 
 const fn copy_button_rect() -> RECT {
@@ -74,6 +86,15 @@ pub fn hit_test(x: i32, y: i32, state: &AppState) -> Option<PopupAction> {
     }
     if copy_button_rect().contains(x, y) {
         return Some(PopupAction::CopyScreenshot);
+    }
+    if startup_toggle_rect().contains(x, y) {
+        return Some(PopupAction::ToggleStartup);
+    }
+    if install_btn_rect().contains(x, y) {
+        return match current_run_mode() {
+            RunMode::Portable => Some(PopupAction::InstallToSystem),
+            RunMode::Installed => Some(PopupAction::UninstallFromSystem),
+        };
     }
 
     if state.adding_server {
@@ -379,7 +400,7 @@ pub unsafe fn draw_popup(hdc: HDC, state: &AppState) {
     }
 
     // ---------------- 4. History Graph Card ----------------
-    let graph_card = RECT::new(16, 218, POPUP_W - 16, POPUP_H - 46);
+    let graph_card = RECT::new(16, 218, POPUP_W - 16, POPUP_H - 78);
     unsafe {
         fill_round_rect(hdc, graph_card, 12, pal.bg_card, pal.border);
     }
@@ -502,7 +523,7 @@ pub unsafe fn draw_popup(hdc: HDC, state: &AppState) {
     }
 
     // ---------------- 5. Dual-Ping Router vs Internet Diagnostic Strip ----------------
-    let router_bar = RECT::new(16, POPUP_H - 38, POPUP_W - 16, POPUP_H - 12);
+    let router_bar = RECT::new(16, POPUP_H - 70, POPUP_W - 16, POPUP_H - 44);
     let gw_label = state.router_host.as_deref().unwrap_or("Gateway");
     let (r_col, r_text, verdict) = match (&state.router_status, &state.status) {
         (PingStatus::Online(r_ms), PingStatus::Online(i_ms)) if *r_ms <= 20 && *i_ms <= GREEN_MAX_MS => (
@@ -555,6 +576,68 @@ pub unsafe fn draw_popup(hdc: HDC, state: &AppState) {
             small_font,
             r_col,
             DT_RIGHT,
+        );
+    }
+
+    // ---------------- 6. Mode & Startup Footer Strip ----------------
+    let mode = current_run_mode();
+    let startup_on = is_startup_enabled();
+    let mode_lbl = match mode {
+        RunMode::Installed => "Mode: Installed",
+        RunMode::Portable => "Mode: Portable",
+    };
+
+    unsafe {
+        draw_text(
+            hdc,
+            mode_lbl,
+            RECT::new(18, POPUP_H - 36, 110, POPUP_H - 12),
+            small_font,
+            pal.text_muted,
+            DT_LEFT,
+        );
+
+        let inst_r = install_btn_rect();
+        match mode {
+            RunMode::Portable => {
+                fill_round_rect(hdc, inst_r, 8, pal.bg_card, pal.border_active);
+                draw_text(
+                    hdc,
+                    "Install on PC",
+                    inst_r,
+                    small_font,
+                    pal.border_active,
+                    DT_CENTER,
+                );
+            }
+            RunMode::Installed => {
+                fill_round_rect(hdc, inst_r, 8, pal.bg_card, pal.red);
+                draw_text(
+                    hdc,
+                    "Uninstall",
+                    inst_r,
+                    small_font,
+                    pal.red,
+                    DT_CENTER,
+                );
+            }
+        }
+
+        let st_r = startup_toggle_rect();
+        let (st_border, st_col, st_lbl) = if startup_on {
+            (pal.green, pal.green, "Startup: ON")
+        } else {
+            (pal.border, pal.text_muted, "Startup: OFF")
+        };
+        fill_round_rect(hdc, st_r, 8, pal.bg_card, st_border);
+        draw_dot(hdc, st_r.left + 12, (st_r.top + st_r.bottom) / 2, 3, st_col);
+        draw_text(
+            hdc,
+            st_lbl,
+            RECT::new(st_r.left + 18, st_r.top, st_r.right - 6, st_r.bottom),
+            small_font,
+            st_col,
+            DT_CENTER,
         );
     }
 

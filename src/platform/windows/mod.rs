@@ -1,9 +1,11 @@
 pub mod ffi;
+pub mod install;
 pub mod ui;
 
 use crate::config::{BAR_H, BAR_W, PING_INTERVAL_MS, POPUP_H, POPUP_W, ThemeMode};
 use crate::ping;
 use crate::state::AppState;
+use crate::storage::{RunMode, current_run_mode};
 use ffi::*;
 use std::ptr::{null, null_mut};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -17,6 +19,8 @@ const CMD_THEME_SYSTEM: usize = 1810;
 const CMD_THEME_DARK: usize = 1811;
 const CMD_THEME_LIGHT: usize = 1812;
 const CMD_STARTUP: usize = 1850;
+const CMD_INSTALL: usize = 1860;
+const CMD_UNINSTALL: usize = 1861;
 const CMD_SNAP: usize = 1900;
 const CMD_EXIT: usize = 2000;
 const CMD_SERVER_BASE: usize = 1000;
@@ -163,6 +167,18 @@ unsafe fn show_bar_context_menu(hwnd: HWND) {
     };
     let startup_w = to_wide("Run at Startup");
     unsafe { AppendMenuW(menu, startup_flags, CMD_STARTUP, startup_w.as_ptr()) };
+
+    match current_run_mode() {
+        RunMode::Portable => {
+            let inst_w = to_wide("Install on this PC...");
+            unsafe { AppendMenuW(menu, MF_STRING, CMD_INSTALL, inst_w.as_ptr()) };
+        }
+        RunMode::Installed => {
+            let uninst_w = to_wide("Uninstall Ping Widget...");
+            unsafe { AppendMenuW(menu, MF_STRING, CMD_UNINSTALL, uninst_w.as_ptr()) };
+        }
+    }
+
     let snap_w = to_wide("Snap to Taskbar");
     unsafe { AppendMenuW(menu, MF_STRING, CMD_SNAP, snap_w.as_ptr()) };
     let exit_w = to_wide("Exit");
@@ -263,6 +279,11 @@ unsafe extern "system" fn bar_wnd_proc(
             } else if cmd == CMD_STARTUP {
                 let currently_on = is_startup_enabled();
                 set_startup_enabled(!currently_on);
+                unsafe { repaint_all() };
+            } else if cmd == CMD_INSTALL {
+                trigger_interactive_install(hwnd);
+            } else if cmd == CMD_UNINSTALL {
+                trigger_interactive_uninstall(hwnd);
             } else if cmd == CMD_SNAP {
                 runtime().state.lock().unwrap().auto_dock = true;
                 unsafe { keep_on_taskbar(hwnd) };
@@ -371,6 +392,19 @@ unsafe extern "system" fn popup_wnd_proc(
                     runtime().state.lock().unwrap().clear_history();
                     unsafe { repaint_all() };
                 }
+                Some(PopupAction::ToggleStartup) => {
+                    let currently_on = is_startup_enabled();
+                    set_startup_enabled(!currently_on);
+                    unsafe { repaint_all() };
+                }
+                Some(PopupAction::InstallToSystem) => {
+                    let bar_hwnd = runtime().bar_hwnd as HWND;
+                    trigger_interactive_install(bar_hwnd);
+                }
+                Some(PopupAction::UninstallFromSystem) => {
+                    let bar_hwnd = runtime().bar_hwnd as HWND;
+                    trigger_interactive_uninstall(bar_hwnd);
+                }
                 Some(PopupAction::Close) => {
                     unsafe { set_popup_visible(false) };
                 }
@@ -457,7 +491,123 @@ unsafe extern "system" fn popup_wnd_proc(
     }
 }
 
+fn trigger_interactive_install(bar_hwnd: HWND) {
+    let ans = show_message_box(
+        "Install Ping Widget",
+        "Install Ping Widget for your Windows account?\n\n\
+         - Copies to AppData\\Local\\Programs\\PingWidget\n\
+         - Adds a Start Menu shortcut & Add/Remove Programs entry\n\
+         - Enables Run at Startup automatically\n\n\
+         Continue?",
+        MB_YESNO | MB_ICONQUESTION,
+    );
+    if ans != IDYES {
+        return;
+    }
+    match install::install_to_system(true) {
+        Ok(dest_exe) => {
+            show_message_box(
+                "Ping Widget Installed",
+                &format!(
+                    "Ping Widget has been installed successfully!\n\nLocation: {}\nRun at Startup: Enabled\n\nLaunching the installed copy now...",
+                    dest_exe.display()
+                ),
+                MB_OK | MB_ICONINFORMATION,
+            );
+            install::launch_installed_delayed(&dest_exe);
+            unsafe { DestroyWindow(bar_hwnd) };
+        }
+        Err(err) => {
+            show_message_box("Install Failed", &err, MB_OK | MB_ICONINFORMATION);
+        }
+    }
+}
+
+fn trigger_interactive_uninstall(bar_hwnd: HWND) {
+    let ans = show_message_box(
+        "Uninstall Ping Widget",
+        "Remove Ping Widget from this PC, delete its Start Menu shortcut, and disable Run at Startup?",
+        MB_YESNO | MB_ICONQUESTION,
+    );
+    if ans != IDYES {
+        return;
+    }
+    install::uninstall_from_system();
+    show_message_box(
+        "Ping Widget Uninstalled",
+        "Ping Widget has been removed cleanly.",
+        MB_OK | MB_ICONINFORMATION,
+    );
+    unsafe { DestroyWindow(bar_hwnd) };
+}
+
+fn handle_cli_flags() -> bool {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.is_empty() {
+        return false;
+    }
+
+    match args[0].as_str() {
+        "--install" => {
+            let enable_startup = !args.iter().any(|a| a == "--no-startup");
+            match install::install_to_system(enable_startup) {
+                Ok(dest_exe) => {
+                    show_message_box(
+                        "Ping Widget Installed",
+                        &format!(
+                            "Installed to:\n{}\n\nYou can launch it anytime from the Start Menu.",
+                            dest_exe.display()
+                        ),
+                        MB_OK | MB_ICONINFORMATION,
+                    );
+                }
+                Err(err) => {
+                    show_message_box("Install Failed", &err, MB_OK | MB_ICONINFORMATION);
+                }
+            }
+            true
+        }
+        "--uninstall" => {
+            let silent = args.iter().any(|a| a == "--silent");
+            if silent
+                || show_message_box(
+                    "Uninstall Ping Widget",
+                    "Uninstall Ping Widget and remove it from Windows Startup?",
+                    MB_YESNO | MB_ICONQUESTION,
+                ) == IDYES
+            {
+                install::uninstall_from_system();
+                if !silent {
+                    show_message_box(
+                        "Ping Widget Uninstalled",
+                        "Ping Widget has been uninstalled.",
+                        MB_OK | MB_ICONINFORMATION,
+                    );
+                }
+            }
+            true
+        }
+        "--enable-startup" => {
+            set_startup_enabled(true);
+            true
+        }
+        "--disable-startup" => {
+            set_startup_enabled(false);
+            true
+        }
+        _ => false,
+    }
+}
+
 pub fn run() {
+    if handle_cli_flags() {
+        return;
+    }
+
+    if !acquire_single_instance() {
+        return;
+    }
+
     let sys_dark = detect_system_dark_mode();
     let router_host = ping::detect_default_gateway();
     let state = Arc::new(Mutex::new(AppState::new(sys_dark, router_host)));
