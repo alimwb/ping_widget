@@ -1,8 +1,10 @@
 /target
+/dist
 **/*.rs.bk
 *.pdb
 *.exe
 ping_widget_config.txt
+portable.flag
 
 # IDEs & Editors
 .idea/

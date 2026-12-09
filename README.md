@@ -25,7 +25,10 @@ An ultra-lightweight, **zero-dependency** Rust application that docks cleanly on
 - **Dual-Ping Diagnostics (Router vs. Internet):** Automatically detects your default gateway/router and pings it alongside your internet target to distinguish **Wi-Fi/Modem lag** from **ISP lag**.
 - **Custom Servers (ICMP & TCP Port Ping):** Add your own IP, domain, or `host:port` (e.g., `1.1.1.1:443`, `myserver.ir:22`) right from the dashboard with keyboard & `Ctrl+V` support. Saved automatically.
 - **OS-Aware Theme + Manual Switcher:** Follows Windows Dark/Light mode automatically (`Auto`), or switch manually between `Dark` and `Light`.
-- **Run at Startup:** Toggle automatic launch with Windows directly from the right-click menu.
+- **Installable OR Portable (Windows):**
+  - **Installer (`setup.exe`):** Standard Windows setup wizard (no Admin required) with Start Menu shortcut, Add/Remove Programs uninstaller, and an optional *"Start automatically when Windows starts"* checkbox. Config is preserved in `%APPDATA%\PingWidget\config.txt`.
+  - **Portable (`portable.zip`):** Unzip and run from anywhere (USB drive, folder) with `portable.flag` — config stays next to `ping_widget.exe`. You can also click **Install on PC** right inside the dashboard anytime.
+- **Run at Startup (`Startup: ON / OFF`):** Toggle automatic launch on Windows login directly from the dashboard footer pill, the right-click taskbar menu, or during installation — protected by a single-instance lock so duplicate widgets never stack.
 - **Cross-Platform Core:** Builds and runs cleanly on **Windows**, **Linux**, and **macOS**.
 
 ## 🖱️ Controls (Windows)
@@ -64,7 +67,8 @@ src/
 
 No need to install Rust or compile anything — download the latest ready-to-run build for your OS from the **[Releases](../../releases)** page:
 
-- **Windows (64-bit):** `ping-widget-windows-x86_64.zip` — unzip and double-click `ping_widget.exe`
+- **Windows Installer (64-bit, recommended):** `ping-widget-windows-x86_64-setup.exe` — installs with Start Menu shortcut, Startup option, and clean Windows uninstaller
+- **Windows Portable (64-bit):** `ping-widget-windows-x86_64-portable.zip` — unzip and double-click `ping_widget.exe` (no installation required)
 - **Linux (x86_64):** `ping-widget-linux-x86_64.tar.gz` — extract and run `./ping_widget`
 - **macOS (Apple Silicon M1–M4):** `ping-widget-macos-arm64.tar.gz` — extract and run `./ping_widget`
 - **macOS (Intel):** `ping-widget-macos-x86_64.tar.gz` — extract and run `./ping_widget`

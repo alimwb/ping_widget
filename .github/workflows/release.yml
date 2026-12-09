@@ -51,29 +51,49 @@ jobs:
       - name: Build release binary
         run: cargo build --release --target ${{ matrix.target }} --verbose
 
-      - name: Package archive (Windows)
+      - name: Package Portable ZIP and Windows Setup Installer
         if: matrix.archive == 'zip'
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item "target/${{ matrix.target }}/release/${{ matrix.binary }}" "dist/"
-          Copy-Item "README.md", "LICENSE" "dist/"
-          Compress-Archive -Path "dist/*" -DestinationPath "${{ matrix.asset_name }}.zip" -Force
+          $ver = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"' | Select-Object -First 1).Matches.Groups[1].Value
+          New-Item -ItemType Directory -Force -Path dist\portable, dist\out | Out-Null
+
+          # 1. Portable ZIP (includes portable.flag so config stays next to the exe)
+          Copy-Item "target/${{ matrix.target }}/release/${{ matrix.binary }}" "dist/portable/"
+          Copy-Item "README.md", "LICENSE" "dist/portable/"
+          Set-Content -Path "dist/portable/portable.flag" -Value "portable"
+          Compress-Archive -Path "dist/portable/*" -DestinationPath "dist/out/${{ matrix.asset_name }}-portable.zip" -Force
+
+          # 2. Windows Installer (.exe) via Inno Setup (pre-installed on windows-latest)
+          $isccCmd = Get-Command iscc -ErrorAction SilentlyContinue
+          $isccPath = if ($isccCmd) { $isccCmd.Source } else { $null }
+          if (-not $isccPath -and (Test-Path "C:\Program Files (x86)\Inno Setup 6\ISCC.exe")) {
+            $isccPath = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe"
+          }
+          if ($isccPath) {
+            $exeAbs = (Resolve-Path "target/${{ matrix.target }}/release/${{ matrix.binary }}").Path
+            & $isccPath "/DAppVersion=$ver" "/DSourceExe=$exeAbs" "installer/ping_widget.iss"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            Move-Item "dist/${{ matrix.asset_name }}-setup.exe" "dist/out/${{ matrix.asset_name }}-setup.exe" -Force
+          } else {
+            Write-Error "Inno Setup (iscc) not found on runner"
+            exit 1
+          }
 
       - name: Package archive (Unix)
         if: matrix.archive == 'tar.gz'
         shell: bash
         run: |
-          mkdir -p dist
-          cp "target/${{ matrix.target }}/release/${{ matrix.binary }}" dist/
-          cp README.md LICENSE dist/
-          tar -czf "${{ matrix.asset_name }}.tar.gz" -C dist .
+          mkdir -p dist/pkg dist/out
+          cp "target/${{ matrix.target }}/release/${{ matrix.binary }}" dist/pkg/
+          cp README.md LICENSE dist/pkg/
+          tar -czf "dist/out/${{ matrix.asset_name }}.tar.gz" -C dist/pkg .
 
-      - name: Upload build artifact
+      - name: Upload build artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ matrix.asset_name }}
-          path: ${{ matrix.asset_name }}.${{ matrix.archive }}
+          path: dist/out/*
 
   publish-release:
     permissions:
