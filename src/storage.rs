@@ -52,6 +52,8 @@ pub fn detect_run_mode_for(exe_path: &Path) -> RunMode {
     if dir_str.contains("/programs/pingwidget")
         || dir_str.contains("/program files/pingwidget")
         || dir_str.contains("/program files (x86)/pingwidget")
+        || dir_str.ends_with("/.local/bin")
+        || dir_str.contains("/.local/bin/")
         || dir_str.starts_with("/usr/")
         || dir_str.starts_with("/opt/")
         || dir_str.contains("/applications/")
@@ -62,7 +64,6 @@ pub fn detect_run_mode_for(exe_path: &Path) -> RunMode {
     RunMode::Portable
 }
 
-#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
 pub fn current_run_mode() -> RunMode {
     std::env::current_exe()
         .map(|p| detect_run_mode_for(&p))
@@ -203,6 +204,10 @@ mod tests {
         );
         assert_eq!(
             detect_run_mode_for(Path::new("/usr/local/bin/ping_widget")),
+            RunMode::Installed
+        );
+        assert_eq!(
+            detect_run_mode_for(Path::new("/home/demo/.local/bin/ping_widget")),
             RunMode::Installed
         );
         assert_eq!(

@@ -8,6 +8,7 @@ mod ping;
 mod platform;
 mod state;
 mod storage;
+mod updater;
 
 fn main() {
     platform::run();

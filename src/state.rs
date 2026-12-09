@@ -4,6 +4,7 @@ use crate::config::{
 };
 use crate::ping::parse_tcp_target;
 use crate::storage::{is_valid_host, load_config, save_config};
+use crate::updater::UpdateState;
 use std::time::{Duration, Instant};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -38,6 +39,7 @@ pub struct AppState {
     pub input_buffer: String,
     pub input_error: Option<String>,
     pub copied_until: Option<Instant>,
+    pub update_state: UpdateState,
 }
 
 impl AppState {
@@ -65,6 +67,7 @@ impl AppState {
             input_buffer: String::new(),
             input_error: None,
             copied_until: None,
+            update_state: UpdateState::Idle,
         }
     }
 
