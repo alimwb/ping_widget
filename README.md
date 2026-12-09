@@ -1,66 +1,103 @@
-# 🦀 Ping Widget — Lightweight Taskbar Internet Monitor
+# 🦀 Ping Widget — Lightweight Taskbar & Terminal Internet Monitor
 
-An ultra-lightweight, **zero-dependency** Rust application that docks cleanly onto your Windows Taskbar (with a live terminal dashboard on Linux & macOS) so you can immediately tell whether slowness is caused by your **Wi-Fi/Modem** or your **ISP/Internet**.
+An ultra-lightweight, **zero-dependency** Rust application that docks cleanly onto your **Windows Taskbar** and runs as a full-featured interactive terminal dashboard on **macOS & Linux**, so you can immediately tell whether slowness is caused by your **Wi-Fi/Modem** or your **ISP/Internet**.
 
 ## 📸 Screenshots
 
-### History & Server Dashboard (Dark & Light Themes)
-| Dark Mode | Light Mode |
+### History, Update & Startup Dashboard (Dark & Light Themes)
+| Dark Mode (Installed + Update Available) | Light Mode (Portable + Up to Date) |
 | :---: | :---: |
 | ![Dark Dashboard](docs/screenshots/dashboard-dark.png) | ![Light Dashboard](docs/screenshots/dashboard-light.png) |
 
 ### Taskbar Pill
-| Dark Taskbar | Light Taskbar |
+| Dark Taskbar (Update Dot) | Light Taskbar |
 | :---: | :---: |
 | ![Dark Taskbar Pill](docs/screenshots/taskbar-dark.png) | ![Light Taskbar Pill](docs/screenshots/taskbar-light.png) |
 
 ## ✨ Features
 
-- **Zero External Dependencies:** Compiles offline in under 1 second into a tiny ~200 KB native binary with minimal RAM and CPU usage.
-- **Taskbar-Docked Pill (Windows):** Sits neatly next to the system tray/clock without blocking any application windows.
+- **Zero External Dependencies:** Compiles offline in under 1 second into a tiny native binary with minimal RAM and CPU usage.
+- **Taskbar-Docked Pill (Windows):** Sits neatly next to the system tray/clock without blocking any application windows, with a subtle blue indicator dot whenever a new update is available.
 - **Screenshot-Ready History Dashboard:** Click the taskbar bar to open a live dashboard with:
   - **AVG**, **MIN / MAX**, **JITTER**, and **PACKET LOSS %** metrics
   - **80-sample color-coded history chart** (`≤100 ms` Green, `101–180 ms` Yellow, `>180 ms / Drop` Red)
   - **One-click `Copy` button** to copy the dashboard image directly to your clipboard (`Ctrl+V` into Telegram, WhatsApp, Discord, etc.)
 - **Dual-Ping Diagnostics (Router vs. Internet):** Automatically detects your default gateway/router and pings it alongside your internet target to distinguish **Wi-Fi/Modem lag** from **ISP lag**.
-- **Custom Servers (ICMP & TCP Port Ping):** Add your own IP, domain, or `host:port` (e.g., `1.1.1.1:443`, `myserver.ir:22`) right from the dashboard with keyboard & `Ctrl+V` support. Saved automatically.
+- **Custom Servers (ICMP & TCP Port Ping):** Add your own IP, domain, or `host:port` (e.g., `1.1.1.1:443`, `myserver.ir:22`) right from the dashboard (or `[a]` on Linux/macOS). Saved automatically.
 - **OS-Aware Theme + Manual Switcher:** Follows Windows Dark/Light mode automatically (`Auto`), or switch manually between `Dark` and `Light`.
-- **Installable OR Portable (Windows):**
-  - **Installer (`setup.exe`):** Standard Windows setup wizard (no Admin required) with Start Menu shortcut, Add/Remove Programs uninstaller, and an optional *"Start automatically when Windows starts"* checkbox. Config is preserved in `%APPDATA%\PingWidget\config.txt`.
-  - **Portable (`portable.zip`):** Unzip and run from anywhere (USB drive, folder) with `portable.flag` — config stays next to `ping_widget.exe`. You can also click **Install on PC** right inside the dashboard anytime.
-- **Run at Startup (`Startup: ON / OFF`):** Toggle automatic launch on Windows login directly from the dashboard footer pill, the right-click taskbar menu, or during installation — protected by a single-instance lock so duplicate widgets never stack.
-- **Cross-Platform Core:** Builds and runs cleanly on **Windows**, **Linux**, and **macOS**.
+- **Automatic Update Notification & In-Place Self-Updater (Windows, macOS & Linux):**
+  - Checks GitHub Releases quietly in the background on launch and every 6 hours.
+  - Notifies you directly in the UI (`Update vX.Y.Z ↓` pill + taskbar dot on Windows; top banner on Linux/macOS).
+  - Downloads the official release for your OS/architecture, verifies its **SHA-256 checksum** against `SHA256SUMS.txt` using a pure-Rust FIPS 180-4 implementation, updates in place, and restarts automatically.
+- **Installable OR Portable (All Platforms):**
+  - **Windows:** Standard Inno Setup installer (`setup.exe`, no Admin required) with Start Menu shortcuts, Add/Remove Programs uninstaller, and Startup checkbox — OR Portable ZIP (`portable.zip`) with `portable.flag` and one-click **Install on PC** / **Uninstall** right inside the dashboard.
+  - **macOS:** Run portable anywhere, or install per-user (`[i]` or `--install`) to `~/.local/bin/ping_widget`, `~/Applications/Ping Widget.command`, and native **LaunchAgent** startup (`~/Library/LaunchAgents/com.alimwb.pingwidget.plist`).
+  - **Linux:** Run portable anywhere, or install per-user (`[i]` or `--install`) to `~/.local/bin/ping_widget`, desktop launcher (`~/.local/share/applications/ping-widget.desktop`), and **XDG Autostart** (`~/.config/autostart/ping-widget.desktop`).
+- **Run at Startup (`Startup: ON / OFF`):** Toggle automatic launch on login directly from the UI, right-click menu, or CLI on Windows, macOS, and Linux.
 
-## 🖱️ Controls (Windows)
+## 🖱️ Controls
 
+### Windows
 | Action | Behavior |
 |---|---|
 | **Left Click** on taskbar pill | Toggle History & Server Dashboard |
 | **Left Drag** on taskbar pill | Move the pill freely |
-| **Right Click** on taskbar pill | Quick menu (Dashboard, Servers, Theme, Run at Startup, Snap to Taskbar, Exit) |
+| **Right Click** on taskbar pill | Quick menu (Dashboard, Servers, Theme, Run at Startup, Install/Uninstall, Check/Install Updates, Snap to Taskbar, Exit) |
 | **`+ Add Server`** in dashboard | Type or `Ctrl+V` an IP, domain, or `host:port`, press `Enter` |
 | **`Copy`** in dashboard | Copy a clean screenshot of the dashboard to clipboard |
-| **`Auto / Dark / Light`** | Switch theme mode |
+| **`Install on PC` / `Uninstall`** | Switch between Portable and Installed mode cleanly |
+| **`Check Update` / `Update vX.Y.Z ↓`** | Check GitHub Releases or download, verify SHA-256, update & restart |
+| **`Startup: ON / OFF`** | Toggle automatic launch when Windows starts |
+
+### macOS & Linux (Interactive Terminal Dashboard)
+| Key | Action |
+|---|---|
+| **`1` – `6`** | Switch active server |
+| **`a`** | Add custom IP, domain, or `host:port` |
+| **`d`** | Remove active custom server |
+| **`c`** | Clear ping history |
+| **`s`** | Toggle Run at Startup (macOS LaunchAgent / Linux XDG Autostart) |
+| **`i`** | Install to `~/.local/bin` (with launcher) or Uninstall |
+| **`u`** | Check for updates, or download, verify SHA-256, update & restart |
+| **`q`** | Quit cleanly |
+
+### CLI Flags (Windows, macOS & Linux)
+```bash
+ping_widget --install              # Per-user install + launcher + Run at Startup
+ping_widget --install --no-startup # Per-user install without Startup
+ping_widget --uninstall            # Remove installed binary, shortcuts & Startup
+ping_widget --enable-startup       # Enable automatic launch on login
+ping_widget --disable-startup      # Disable automatic launch on login
+ping_widget --check-update         # Check GitHub Releases for a newer version
+ping_widget --update               # Download, verify SHA-256, and update in place
+ping_widget --version              # Print current version
+```
 
 ## 🏗️ Architecture
 
 ```text
 src/
-├── main.rs                 # Entry point
-├── config.rs               # Thresholds, theme palettes (Dark/Light), server models
-├── storage.rs              # Persistent config & host input validation
-├── ping.rs                 # Cross-platform ICMP ping, TCP port ping & gateway detection
-├── state.rs                # AppState, history buffer & stats (avg/min/max/jitter/loss)
+├── main.rs                    # Entry point
+├── config.rs                  # Thresholds, theme palettes (Dark/Light), server models
+├── storage.rs                 # Portable vs Installed detection, config persistence & host validation
+├── ping.rs                    # Cross-platform ICMP ping, TCP port ping & gateway detection
+├── state.rs                   # AppState, history buffer & stats (avg/min/max/jitter/loss)
+├── updater.rs                 # GitHub Releases checker, pure-Rust SHA-256 verifier & self-updater
 └── platform/
-    ├── mod.rs              # Compile-time OS dispatch
-    ├── unix.rs             # Live ANSI terminal dashboard (Linux / macOS)
+    ├── mod.rs                 # Compile-time OS dispatch
+    ├── unix/
+    │   ├── mod.rs             # Interactive ANSI dashboard, hotkeys & CLI (Linux / macOS)
+    │   └── install.rs         # ~/.local/bin installer, macOS LaunchAgent & Linux XDG Autostart
     └── windows/
-        ├── mod.rs          # Win32 event loops, dual-ping worker & keyboard/clipboard
-        ├── ffi.rs          # Native Win32 FFI bindings (user32, gdi32, kernel32, advapi32)
+        ├── mod.rs             # Win32 event loops, dual-ping & update workers, CLI flags
+        ├── ffi.rs             # Native Win32 FFI bindings (user32, gdi32, kernel32, advapi32)
+        ├── install.rs         # Built-in Windows per-user installer, shortcuts & uninstaller
         └── ui/
-            ├── mod.rs      # Double-buffered GDI helpers (flicker-free)
-            ├── bar.rs      # Compact taskbar pill renderer
-            └── popup.rs    # History dashboard & server cards renderer
+            ├── mod.rs         # Double-buffered GDI helpers (flicker-free)
+            ├── bar.rs         # Compact taskbar pill renderer (with update badge dot)
+            └── popup.rs       # History dashboard, server cards, update & startup footer
+installer/
+└── ping_widget.iss            # Inno Setup 6 per-user Windows installer script
 ```
 
 ## 📥 Download (Pre-built Binaries)
