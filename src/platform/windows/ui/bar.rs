@@ -4,31 +4,35 @@ use crate::platform::windows::ui::{create_ui_font, draw_dot, draw_text, fill_rou
 use crate::state::{AppState, PingStatus};
 use crate::updater::UpdateState;
 
-/// Renders the compact Taskbar-docked ping pill (respects Dark / Light / System theme).
+/// Renders the compact Taskbar-docked ping pill (respects Dark / Light / System theme,
+/// pause state, alert blink animation, and update notification badge).
 pub unsafe fn draw_bar(hdc: HDC, state: &AppState) {
     let pal = state.palette();
     let host = &state.current_target().host;
-    let (accent, ping_text) = match state.status {
-        PingStatus::Checking => (pal.neutral, "...".to_string()),
-        PingStatus::Online(ms) => (pal.color_for_ms(ms), format!("{ms} ms")),
-        PingStatus::Offline => (pal.red, "OFFLINE".to_string()),
+    let (accent, ping_text) = if state.paused {
+        (pal.yellow, "PAUSED".to_string())
+    } else {
+        match state.status {
+            PingStatus::Checking => (pal.neutral, "...".to_string()),
+            PingStatus::Online(ms) => (pal.color_for_ms(ms), format!("{ms} ms")),
+            PingStatus::Offline => (pal.red, "OFFLINE".to_string()),
+        }
     };
 
-    let border = if state.popup_visible {
+    let blink_on = state.is_alert_active() && state.blink_phase;
+    let bg = if blink_on { pal.bg_alert } else { pal.bg_main };
+    let border = if blink_on {
+        pal.red
+    } else if state.popup_visible {
         pal.border_active
     } else {
         pal.border
     };
+    let dot_radius = if blink_on { 5 } else { 4 };
 
     unsafe {
-        fill_round_rect(
-            hdc,
-            RECT::new(0, 0, BAR_W, BAR_H),
-            12,
-            pal.bg_main,
-            border,
-        );
-        draw_dot(hdc, 13, 19, 4, accent);
+        fill_round_rect(hdc, RECT::new(0, 0, BAR_W, BAR_H), 12, bg, border);
+        draw_dot(hdc, 13, 19, dot_radius, accent);
     }
 
     let big_font = unsafe { create_ui_font(16, FW_BOLD) };

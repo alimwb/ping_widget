@@ -15,13 +15,15 @@ use std::time::Duration;
 use ui::popup::PopupAction;
 
 const TIMER_ZORDER: usize = 1;
+const TIMER_BLINK: usize = 2;
 const CMD_TOGGLE_POPUP: usize = 1800;
+const CMD_PAUSE: usize = 1801;
 const CMD_THEME_SYSTEM: usize = 1810;
 const CMD_THEME_DARK: usize = 1811;
 const CMD_THEME_LIGHT: usize = 1812;
 const CMD_STARTUP: usize = 1850;
+const CMD_BLINK_ALERT: usize = 1851;
 const CMD_INSTALL: usize = 1860;
-const CMD_UNINSTALL: usize = 1861;
 const CMD_UPDATE: usize = 1870;
 const CMD_SNAP: usize = 1900;
 const CMD_EXIT: usize = 2000;
@@ -115,11 +117,13 @@ unsafe fn repaint_all() {
 }
 
 unsafe fn show_bar_context_menu(hwnd: HWND) {
-    let (active_idx, popup_visible, theme_mode, targets, update_state) = {
+    let (active_idx, popup_visible, paused, alert_blink, theme_mode, targets, update_state) = {
         let st = runtime().state.lock().unwrap();
         (
             st.target_idx,
             st.popup_visible,
+            st.paused,
+            st.alert_blink_enabled,
             st.theme_mode,
             st.targets.clone(),
             st.update_state.clone(),
@@ -134,6 +138,13 @@ unsafe fn show_bar_context_menu(hwnd: HWND) {
         "Open History Dashboard"
     });
     unsafe { AppendMenuW(menu, MF_STRING, CMD_TOGGLE_POPUP, toggle_label.as_ptr()) };
+
+    let pause_label = to_wide(if paused {
+        "Resume Monitoring"
+    } else {
+        "Pause Monitoring"
+    });
+    unsafe { AppendMenuW(menu, MF_STRING, CMD_PAUSE, pause_label.as_ptr()) };
     unsafe { AppendMenuW(menu, MF_SEPARATOR, 0, null()) };
 
     for (i, srv) in targets.iter().enumerate() {
@@ -171,15 +182,17 @@ unsafe fn show_bar_context_menu(hwnd: HWND) {
     let startup_w = to_wide("Run at Startup");
     unsafe { AppendMenuW(menu, startup_flags, CMD_STARTUP, startup_w.as_ptr()) };
 
-    match current_run_mode() {
-        RunMode::Portable => {
-            let inst_w = to_wide("Install on this PC...");
-            unsafe { AppendMenuW(menu, MF_STRING, CMD_INSTALL, inst_w.as_ptr()) };
-        }
-        RunMode::Installed => {
-            let uninst_w = to_wide("Uninstall Ping Widget...");
-            unsafe { AppendMenuW(menu, MF_STRING, CMD_UNINSTALL, uninst_w.as_ptr()) };
-        }
+    let blink_flags = if alert_blink {
+        MF_STRING | MF_CHECKED
+    } else {
+        MF_STRING
+    };
+    let blink_w = to_wide("Taskbar Blink Alert");
+    unsafe { AppendMenuW(menu, blink_flags, CMD_BLINK_ALERT, blink_w.as_ptr()) };
+
+    if current_run_mode() == RunMode::Portable {
+        let inst_w = to_wide("Install on this PC...");
+        unsafe { AppendMenuW(menu, MF_STRING, CMD_INSTALL, inst_w.as_ptr()) };
     }
 
     let update_label = match &update_state {
@@ -230,6 +243,22 @@ unsafe extern "system" fn bar_wnd_proc(
         WM_TIMER => {
             if wparam == TIMER_ZORDER {
                 unsafe { keep_on_taskbar(hwnd) };
+            } else if wparam == TIMER_BLINK {
+                let needs_repaint = {
+                    let mut st = runtime().state.lock().unwrap();
+                    if st.is_alert_active() {
+                        st.blink_phase = !st.blink_phase;
+                        true
+                    } else if st.blink_phase {
+                        st.blink_phase = false;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if needs_repaint {
+                    unsafe { InvalidateRect(hwnd, null(), 0) };
+                }
             }
             0
         }
@@ -283,6 +312,9 @@ unsafe extern "system" fn bar_wnd_proc(
             } else if cmd == CMD_TOGGLE_POPUP {
                 let next_visible = !runtime().state.lock().unwrap().popup_visible;
                 unsafe { set_popup_visible(next_visible) };
+            } else if cmd == CMD_PAUSE {
+                runtime().state.lock().unwrap().toggle_pause();
+                unsafe { repaint_all() };
             } else if cmd == CMD_THEME_SYSTEM {
                 runtime().state.lock().unwrap().set_theme_mode(ThemeMode::System);
                 unsafe { repaint_all() };
@@ -296,10 +328,11 @@ unsafe extern "system" fn bar_wnd_proc(
                 let currently_on = is_startup_enabled();
                 set_startup_enabled(!currently_on);
                 unsafe { repaint_all() };
+            } else if cmd == CMD_BLINK_ALERT {
+                runtime().state.lock().unwrap().toggle_alert_blink();
+                unsafe { repaint_all() };
             } else if cmd == CMD_INSTALL {
                 trigger_interactive_install(hwnd);
-            } else if cmd == CMD_UNINSTALL {
-                trigger_interactive_uninstall(hwnd);
             } else if cmd == CMD_UPDATE {
                 trigger_update_action(hwnd);
             } else if cmd == CMD_SNAP {
@@ -315,6 +348,7 @@ unsafe extern "system" fn bar_wnd_proc(
         WM_DESTROY => {
             unsafe {
                 KillTimer(hwnd, TIMER_ZORDER);
+                KillTimer(hwnd, TIMER_BLINK);
                 DestroyWindow(runtime().popup_hwnd as HWND);
                 PostQuitMessage(0);
             }
@@ -406,6 +440,10 @@ unsafe extern "system" fn popup_wnd_proc(
                         unsafe { repaint_all() };
                     }
                 }
+                Some(PopupAction::TogglePause) => {
+                    runtime().state.lock().unwrap().toggle_pause();
+                    unsafe { repaint_all() };
+                }
                 Some(PopupAction::ClearHistory) => {
                     runtime().state.lock().unwrap().clear_history();
                     unsafe { repaint_all() };
@@ -418,10 +456,6 @@ unsafe extern "system" fn popup_wnd_proc(
                 Some(PopupAction::InstallToSystem) => {
                     let bar_hwnd = runtime().bar_hwnd as HWND;
                     trigger_interactive_install(bar_hwnd);
-                }
-                Some(PopupAction::UninstallFromSystem) => {
-                    let bar_hwnd = runtime().bar_hwnd as HWND;
-                    trigger_interactive_uninstall(bar_hwnd);
                 }
                 Some(PopupAction::UpdateAction) => {
                     let bar_hwnd = runtime().bar_hwnd as HWND;
@@ -545,24 +579,6 @@ fn trigger_interactive_install(bar_hwnd: HWND) {
     }
 }
 
-fn trigger_interactive_uninstall(bar_hwnd: HWND) {
-    let ans = show_message_box(
-        "Uninstall Ping Widget",
-        "Remove Ping Widget from this PC, delete its Start Menu shortcut, and disable Run at Startup?",
-        MB_YESNO | MB_ICONQUESTION,
-    );
-    if ans != IDYES {
-        return;
-    }
-    install::uninstall_from_system();
-    show_message_box(
-        "Ping Widget Uninstalled",
-        "Ping Widget has been removed cleanly.",
-        MB_OK | MB_ICONINFORMATION,
-    );
-    unsafe { DestroyWindow(bar_hwnd) };
-}
-
 fn spawn_update_check(notify_result: bool) {
     let rt = runtime();
     {
@@ -680,8 +696,16 @@ fn render_demo_screenshots(out_dir: &std::path::Path) -> Result<(), String> {
         ServerTarget::builtin("4.2.2.4", "Level3"),
         ServerTarget::custom("1.1.1.1:443".to_string(), "TCP Port".to_string()),
     ];
+    demo.server_pings = vec![
+        PingStatus::Online(43),
+        PingStatus::Online(51),
+        PingStatus::Online(67),
+        PingStatus::Online(38),
+    ];
     demo.target_idx = 0;
     demo.router_status = PingStatus::Online(2);
+    demo.drop_count = 1;
+    demo.last_drop_time = Some("09:42".to_string());
 
     let samples: &[Option<u32>] = &[
         Some(42), Some(46), Some(44), Some(49), Some(53), Some(45), Some(48), Some(51),
@@ -697,8 +721,8 @@ fn render_demo_screenshots(out_dir: &std::path::Path) -> Result<(), String> {
     demo.status = PingStatus::Online(43);
 
     let update_preview = UpdateInfo {
-        version: "0.4.1".to_string(),
-        tag: "v0.4.1".to_string(),
+        version: "0.4.2".to_string(),
+        tag: "v0.4.2".to_string(),
         asset_name: "ping-widget-windows-x86_64-portable.zip".to_string(),
         asset_url: String::new(),
         checksums_url: String::new(),
@@ -923,6 +947,7 @@ pub fn run() {
         SetWindowRgn(bar_hwnd, bar_rgn, 1);
         SetLayeredWindowAttributes(bar_hwnd, 0, 244, LWA_ALPHA);
         SetTimer(bar_hwnd, TIMER_ZORDER, 200, null());
+        SetTimer(bar_hwnd, TIMER_BLINK, 450, null());
 
         let (pop_x, pop_y) = compute_popup_pos(bar_hwnd);
         let pop_title = to_wide("Internet Ping History");
@@ -951,30 +976,57 @@ pub fn run() {
             popup_hwnd: popup_hwnd as usize,
         });
 
-        // Background dual-ping worker thread (selected internet server + local router)
+        // Background dual-ping + multi-server worker thread
         let bar_addr = bar_hwnd as usize;
         let bg_state = Arc::clone(&state);
-        thread::spawn(move || loop {
-            let (host, router_host) = {
-                let guard = bg_state.lock().unwrap();
-                (guard.current_target().host.clone(), guard.router_host.clone())
-            };
+        thread::spawn(move || {
+            let mut secondary_cursor: usize = 0;
+            loop {
+                let (paused, host, router_host, secondary_host) = {
+                    let guard = bg_state.lock().unwrap();
+                    let active = guard.current_target().host.clone();
+                    let other = if guard.targets.len() > 1 {
+                        let mut picked = None;
+                        for step in 0..guard.targets.len() {
+                            let idx = (secondary_cursor + step) % guard.targets.len();
+                            if idx != guard.target_idx {
+                                secondary_cursor = (idx + 1) % guard.targets.len();
+                                picked = Some(guard.targets[idx].host.clone());
+                                break;
+                            }
+                        }
+                        picked
+                    } else {
+                        None
+                    };
+                    (guard.paused, active, guard.router_host.clone(), other)
+                };
 
-            let result = ping::measure_ping(&host);
-            let router_res = router_host.as_deref().map(ping::measure_ping);
+                if paused {
+                    thread::sleep(Duration::from_millis(250));
+                    continue;
+                }
 
-            {
-                let mut guard = bg_state.lock().unwrap();
-                if guard.current_target().host == host {
-                    guard.record_result(result);
+                let result = ping::measure_ping(&host);
+                let router_res = router_host.as_deref().map(ping::measure_ping);
+                let secondary_res = secondary_host.as_deref().map(ping::measure_ping);
+
+                {
+                    let mut guard = bg_state.lock().unwrap();
+                    if !guard.paused && guard.current_target().host == host {
+                        guard.record_result(result);
+                    }
+                    if let Some(r) = router_res {
+                        guard.router_status = r;
+                    }
+                    if let (Some(sec_host), Some(sec_ping)) = (secondary_host, secondary_res) {
+                        guard.record_server_ping(&sec_host, sec_ping);
+                    }
                 }
-                if let Some(r) = router_res {
-                    guard.router_status = r;
-                }
+
+                PostMessageW(bar_addr as HWND, WM_PING_UPDATE, 0, 0);
+                thread::sleep(Duration::from_millis(PING_INTERVAL_MS));
             }
-
-            PostMessageW(bar_addr as HWND, WM_PING_UPDATE, 0, 0);
-            thread::sleep(Duration::from_millis(PING_INTERVAL_MS));
         });
 
         // Background automatic update checker (checks 3s after launch, then every 6 hours)

@@ -231,12 +231,16 @@ fn render_dashboard(state: &AppState, notice: Option<&str>) {
         "\x1b[90mOFF\x1b[0m"
     };
 
-    let (color_code, status_str) = match state.status {
-        PingStatus::Online(ms) if ms <= GREEN_MAX_MS => ("\x1b[32m", format!("{ms} ms")),
-        PingStatus::Online(ms) if ms <= YELLOW_MAX_MS => ("\x1b[33m", format!("{ms} ms")),
-        PingStatus::Online(ms) => ("\x1b[31m", format!("{ms} ms")),
-        PingStatus::Offline => ("\x1b[31m", "OFFLINE".to_string()),
-        PingStatus::Checking => ("\x1b[37m", "...".to_string()),
+    let (color_code, status_str) = if state.paused {
+        ("\x1b[33m", "PAUSED".to_string())
+    } else {
+        match state.status {
+            PingStatus::Online(ms) if ms <= GREEN_MAX_MS => ("\x1b[32m", format!("{ms} ms")),
+            PingStatus::Online(ms) if ms <= YELLOW_MAX_MS => ("\x1b[33m", format!("{ms} ms")),
+            PingStatus::Online(ms) => ("\x1b[31m", format!("{ms} ms")),
+            PingStatus::Offline => ("\x1b[31m", "OFFLINE".to_string()),
+            PingStatus::Checking => ("\x1b[37m", "...".to_string()),
+        }
     };
 
     let spark: String = state
@@ -282,17 +286,35 @@ fn render_dashboard(state: &AppState, notice: Option<&str>) {
     let mut servers_line = String::new();
     for (i, srv) in state.targets.iter().enumerate() {
         let num = i + 1;
+        let ping_badge = match state.server_pings.get(i) {
+            Some(PingStatus::Online(ms)) => format!("{ms}ms"),
+            Some(PingStatus::Offline) => "OFF".to_string(),
+            _ => "...".to_string(),
+        };
         if i == state.target_idx {
-            servers_line.push_str(&format!("\x1b[1;36m[{num}] {}\x1b[0m  ", srv.host));
+            servers_line.push_str(&format!("\x1b[1;36m[{num}] {} ({ping_badge})\x1b[0m  ", srv.host));
         } else {
-            servers_line.push_str(&format!("\x1b[90m[{num}] {}\x1b[0m  ", srv.host));
+            servers_line.push_str(&format!("\x1b[90m[{num}] {} ({ping_badge})\x1b[0m  ", srv.host));
         }
     }
 
+    let alert_lbl = if state.alert_blink_enabled {
+        "\x1b[32mON\x1b[0m"
+    } else {
+        "\x1b[90mOFF\x1b[0m"
+    };
+
     print!("\x1b[2J\x1b[H");
-    println!(
-        "\x1b[1m=== Ping Widget v{CURRENT_VERSION} ===\x1b[0m   Mode: {mode_lbl}  |  Startup: {startup_lbl}"
-    );
+    if state.is_alert_active() && state.blink_phase {
+        println!(
+            "\x1b[1;41;97m ⚠ ALERT: {} — Ping Widget v{CURRENT_VERSION} \x1b[0m",
+            status_str
+        );
+    } else {
+        println!(
+            "\x1b[1m=== Ping Widget v{CURRENT_VERSION} ===\x1b[0m   Mode: {mode_lbl}  |  Startup: {startup_lbl}  |  Alert: {alert_lbl}"
+        );
+    }
 
     match &state.update_state {
         UpdateState::Available(info) => {
@@ -329,7 +351,16 @@ fn render_dashboard(state: &AppState, notice: Option<&str>) {
         stats.jitter_ms.map(|v| v.to_string()).unwrap_or_else(|| "--".into()),
         stats.loss_pct
     );
-    println!("History : [{spark}] ({} samples)", stats.count);
+    let drop_summary = if state.drop_count > 0 {
+        format!(
+            "\x1b[33mDrops: {} (Last {})\x1b[0m",
+            state.drop_count,
+            state.last_drop_time.as_deref().unwrap_or("--:--")
+        )
+    } else {
+        "\x1b[32mNo drops\x1b[0m".to_string()
+    };
+    println!("History : [{spark}] ({} samples)  |  {drop_summary}", stats.count);
     println!("Router  : {gw_label} ({r_col}{r_str}\x1b[0m)  →  {r_col}{verdict}\x1b[0m");
 
     if let Some(msg) = notice {
@@ -338,17 +369,19 @@ fn render_dashboard(state: &AppState, notice: Option<&str>) {
         println!();
     }
 
-    let inst_hint = match current_run_mode() {
-        RunMode::Portable => "[i] Install",
-        RunMode::Installed => "[i] Uninstall",
+    let inst_hint = if current_run_mode() == RunMode::Portable {
+        "  [i] Install"
+    } else {
+        ""
     };
+    let pause_hint = if state.paused { "[p] Resume" } else { "[p] Pause" };
     let upd_hint = match &state.update_state {
         UpdateState::Available(info) => format!("[u] Update v{}", info.version),
-        _ => "[u] Check Update".to_string(),
+        _ => "[u] Update".to_string(),
     };
 
     println!(
-        "\x1b[90mKeys: [1-{}] Switch  [a] Add Server  [d] Del Custom  [c] Clear  [s] Startup  {inst_hint}  {upd_hint}  [q] Quit\x1b[0m",
+        "\x1b[90mKeys: [1-{}] Server  {pause_hint}  [a] Add  [d] Del  [c] Clear  [b] Blink  [s] Startup{inst_hint}  {upd_hint}  [q] Quit\x1b[0m",
         MAX_SERVERS
     );
     let _ = io::stdout().flush();
@@ -368,27 +401,52 @@ pub fn run() {
 
     let running = Arc::new(AtomicBool::new(true));
 
-    // Background dual-ping worker thread
+    // Background dual-ping + multi-server worker thread
     {
         let bg_state = Arc::clone(&state);
         let bg_running = Arc::clone(&running);
         thread::spawn(move || {
+            let mut secondary_cursor: usize = 0;
             while bg_running.load(Ordering::Relaxed) {
-                let (host, router_host) = {
+                let (paused, host, router_host, secondary_host) = {
                     let guard = bg_state.lock().unwrap();
-                    (guard.current_target().host.clone(), guard.router_host.clone())
+                    let active = guard.current_target().host.clone();
+                    let other = if guard.targets.len() > 1 {
+                        let mut picked = None;
+                        for step in 0..guard.targets.len() {
+                            let idx = (secondary_cursor + step) % guard.targets.len();
+                            if idx != guard.target_idx {
+                                secondary_cursor = (idx + 1) % guard.targets.len();
+                                picked = Some(guard.targets[idx].host.clone());
+                                break;
+                            }
+                        }
+                        picked
+                    } else {
+                        None
+                    };
+                    (guard.paused, active, guard.router_host.clone(), other)
                 };
+
+                if paused {
+                    thread::sleep(Duration::from_millis(250));
+                    continue;
+                }
 
                 let result = ping::measure_ping(&host);
                 let router_res = router_host.as_deref().map(ping::measure_ping);
+                let secondary_res = secondary_host.as_deref().map(ping::measure_ping);
 
                 {
                     let mut guard = bg_state.lock().unwrap();
-                    if guard.current_target().host == host {
+                    if !guard.paused && guard.current_target().host == host {
                         guard.record_result(result);
                     }
                     if let Some(r) = router_res {
                         guard.router_status = r;
+                    }
+                    if let (Some(sec_host), Some(sec_ping)) = (secondary_host, secondary_res) {
+                        guard.record_server_ping(&sec_host, sec_ping);
                     }
                 }
 
@@ -433,8 +491,13 @@ pub fn run() {
             }
         }
 
-        if last_draw.elapsed() >= Duration::from_millis(300) {
-            let guard = state.lock().unwrap();
+        if last_draw.elapsed() >= Duration::from_millis(400) {
+            let mut guard = state.lock().unwrap();
+            if guard.is_alert_active() {
+                guard.blink_phase = !guard.blink_phase;
+            } else {
+                guard.blink_phase = false;
+            }
             render_dashboard(&guard, notice.as_ref().map(|(m, _)| m.as_str()));
             last_draw = Instant::now();
         }
@@ -465,6 +528,30 @@ pub fn run() {
                 let idx = (ch as u8 - b'1') as usize;
                 state.lock().unwrap().switch_target(idx);
                 last_draw = Instant::now() - Duration::from_secs(10);
+            }
+            'p' | 'P' => {
+                let now_paused = {
+                    let mut guard = state.lock().unwrap();
+                    guard.toggle_pause();
+                    guard.paused
+                };
+                set_notice(if now_paused {
+                    "Chart paused (press [p] to resume).".to_string()
+                } else {
+                    "Monitoring resumed.".to_string()
+                });
+            }
+            'b' | 'B' => {
+                let enabled = {
+                    let mut guard = state.lock().unwrap();
+                    guard.toggle_alert_blink();
+                    guard.alert_blink_enabled
+                };
+                set_notice(if enabled {
+                    "Alert blink enabled.".to_string()
+                } else {
+                    "Alert blink disabled.".to_string()
+                });
             }
             'c' | 'C' => {
                 state.lock().unwrap().clear_history();
@@ -520,28 +607,24 @@ pub fn run() {
                     Err(err) => set_notice(format!("Startup toggle failed: {err}")),
                 }
             }
-            'i' | 'I' => match current_run_mode() {
-                RunMode::Portable => match install::install_to_system(true) {
-                    Ok((dest, in_path)) => {
-                        let extra = if in_path {
-                            ""
-                        } else {
-                            " (add ~/.local/bin to PATH)"
-                        };
-                        set_notice(format!(
-                            "Installed to {} & enabled Startup!{extra}",
-                            dest.display()
-                        ));
+            'i' | 'I' => {
+                if current_run_mode() == RunMode::Portable {
+                    match install::install_to_system(true) {
+                        Ok((dest, in_path)) => {
+                            let extra = if in_path {
+                                ""
+                            } else {
+                                " (add ~/.local/bin to PATH)"
+                            };
+                            set_notice(format!(
+                                "Installed to {} & enabled Startup!{extra}",
+                                dest.display()
+                            ));
+                        }
+                        Err(err) => set_notice(format!("Install failed: {err}")),
                     }
-                    Err(err) => set_notice(format!("Install failed: {err}")),
-                },
-                RunMode::Installed => match install::uninstall_from_system() {
-                    Ok(()) => {
-                        set_notice("Uninstalled Ping Widget & disabled Startup.".to_string());
-                    }
-                    Err(err) => set_notice(format!("Uninstall failed: {err}")),
-                },
-            },
+                }
+            }
             'u' | 'U' => {
                 let upd = state.lock().unwrap().update_state.clone();
                 match upd {

@@ -13,10 +13,10 @@ pub enum PopupAction {
     CancelAddServer,
     CycleTheme,
     CopyScreenshot,
+    TogglePause,
     ClearHistory,
     ToggleStartup,
     InstallToSystem,
-    UninstallFromSystem,
     UpdateAction,
     Close,
 }
@@ -33,20 +33,24 @@ const fn install_btn_rect() -> RECT {
     RECT::new(118, POPUP_H - 36, 206, POPUP_H - 12)
 }
 
+const fn pause_button_rect() -> RECT {
+    RECT::new(POPUP_W - 224, 16, POPUP_W - 178, 40)
+}
+
 const fn copy_button_rect() -> RECT {
-    RECT::new(POPUP_W - 196, 16, POPUP_W - 144, 40)
+    RECT::new(POPUP_W - 174, 16, POPUP_W - 128, 40)
 }
 
 const fn theme_button_rect() -> RECT {
-    RECT::new(POPUP_W - 138, 16, POPUP_W - 92, 40)
+    RECT::new(POPUP_W - 124, 16, POPUP_W - 82, 40)
 }
 
 const fn clear_button_rect() -> RECT {
-    RECT::new(POPUP_W - 86, 16, POPUP_W - 44, 40)
+    RECT::new(POPUP_W - 78, 16, POPUP_W - 40, 40)
 }
 
 const fn close_button_rect() -> RECT {
-    RECT::new(POPUP_W - 38, 16, POPUP_W - 14, 40)
+    RECT::new(POPUP_W - 36, 16, POPUP_W - 14, 40)
 }
 
 /// Computes card rect in a 3-column grid (up to 6 slots: servers + optional "+ Add" card).
@@ -93,17 +97,17 @@ pub fn hit_test(x: i32, y: i32, state: &AppState) -> Option<PopupAction> {
     if copy_button_rect().contains(x, y) {
         return Some(PopupAction::CopyScreenshot);
     }
+    if pause_button_rect().contains(x, y) {
+        return Some(PopupAction::TogglePause);
+    }
     if startup_toggle_rect().contains(x, y) {
         return Some(PopupAction::ToggleStartup);
     }
     if update_btn_rect().contains(x, y) {
         return Some(PopupAction::UpdateAction);
     }
-    if install_btn_rect().contains(x, y) {
-        return match current_run_mode() {
-            RunMode::Portable => Some(PopupAction::InstallToSystem),
-            RunMode::Installed => Some(PopupAction::UninstallFromSystem),
-        };
+    if current_run_mode() == RunMode::Portable && install_btn_rect().contains(x, y) {
+        return Some(PopupAction::InstallToSystem);
     }
 
     if state.adding_server {
@@ -151,10 +155,14 @@ pub unsafe fn draw_popup_ex(hdc: HDC, state: &AppState, mode: RunMode, startup_o
     let target = state.current_target();
     let stats = state.stats();
 
-    let (status_color, status_text) = match state.status {
-        PingStatus::Checking => (pal.neutral, "Checking...".to_string()),
-        PingStatus::Online(ms) => (pal.color_for_ms(ms), format!("{ms} ms")),
-        PingStatus::Offline => (pal.red, "OFFLINE".to_string()),
+    let (status_color, status_text) = if state.paused {
+        (pal.yellow, "PAUSED".to_string())
+    } else {
+        match state.status {
+            PingStatus::Checking => (pal.neutral, "Checking...".to_string()),
+            PingStatus::Online(ms) => (pal.color_for_ms(ms), format!("{ms} ms")),
+            PingStatus::Offline => (pal.red, "OFFLINE".to_string()),
+        }
     };
 
     unsafe {
@@ -178,7 +186,7 @@ pub unsafe fn draw_popup_ex(hdc: HDC, state: &AppState, mode: RunMode, startup_o
         draw_text(
             hdc,
             "Ping Monitor",
-            RECT::new(36, 12, 180, 30),
+            RECT::new(36, 12, 164, 30),
             title_font,
             pal.text_primary,
             DT_LEFT,
@@ -187,7 +195,7 @@ pub unsafe fn draw_popup_ex(hdc: HDC, state: &AppState, mode: RunMode, startup_o
         draw_text(
             hdc,
             &subtitle,
-            RECT::new(36, 30, 182, 46),
+            RECT::new(36, 30, 164, 46),
             small_font,
             pal.text_muted,
             DT_LEFT,
@@ -196,7 +204,7 @@ pub unsafe fn draw_popup_ex(hdc: HDC, state: &AppState, mode: RunMode, startup_o
         // Live status pill
         fill_round_rect(
             hdc,
-            RECT::new(186, 16, 248, 40),
+            RECT::new(166, 16, 222, 40),
             10,
             pal.bg_card,
             status_color,
@@ -204,11 +212,21 @@ pub unsafe fn draw_popup_ex(hdc: HDC, state: &AppState, mode: RunMode, startup_o
         draw_text(
             hdc,
             &status_text,
-            RECT::new(186, 16, 248, 40),
+            RECT::new(166, 16, 222, 40),
             label_font,
             status_color,
             DT_CENTER,
         );
+
+        // Pause / Resume button
+        let pause_r = pause_button_rect();
+        let (pause_border, pause_col, pause_lbl) = if state.paused {
+            (pal.yellow, pal.yellow, "Resume")
+        } else {
+            (pal.border, pal.text_primary, "Pause")
+        };
+        fill_round_rect(hdc, pause_r, 8, pal.bg_card, pause_border);
+        draw_text(hdc, pause_lbl, pause_r, small_font, pause_col, DT_CENTER);
 
         // Copy Screenshot button
         let copy_r = copy_button_rect();
@@ -272,10 +290,23 @@ pub unsafe fn draw_popup_ex(hdc: HDC, state: &AppState, mode: RunMode, startup_o
             draw_text(
                 hdc,
                 &srv.name,
-                RECT::new(r.left + 19, r.top + 22, r.right - 6, r.bottom - 4),
+                RECT::new(r.left + 19, r.top + 22, r.right - 46, r.bottom - 4),
                 small_font,
                 pal.text_muted,
                 DT_LEFT,
+            );
+            let (srv_ping_txt, srv_ping_col) = match state.server_pings.get(i) {
+                Some(PingStatus::Online(ms)) => (format!("{ms}ms"), pal.color_for_ms(*ms)),
+                Some(PingStatus::Offline) => ("OFF".to_string(), pal.red),
+                _ => ("...".to_string(), pal.text_muted),
+            };
+            draw_text(
+                hdc,
+                &srv_ping_txt,
+                RECT::new(r.right - 46, r.top + 22, r.right - 6, r.bottom - 4),
+                small_font,
+                srv_ping_col,
+                DT_RIGHT,
             );
             if srv.is_custom {
                 draw_text(
@@ -422,8 +453,23 @@ pub unsafe fn draw_popup_ex(hdc: HDC, state: &AppState, mode: RunMode, startup_o
     }
 
     let max_scale = stats.max_ms.unwrap_or(200).max(220).min(600);
-    let header_left = format!("Ping History ({} / {} samples)", stats.count, MAX_HISTORY);
-    let scale_label = format!("Scale: 0–{max_scale} ms");
+    let header_left = if state.paused {
+        format!("PAUSED ({} / {})", stats.count, MAX_HISTORY)
+    } else {
+        format!("Ping History ({} / {})", stats.count, MAX_HISTORY)
+    };
+    let header_left_col = if state.paused {
+        pal.yellow
+    } else {
+        pal.text_primary
+    };
+    let (drop_label, drop_col) = if state.drop_count > 0 {
+        let when = state.last_drop_time.as_deref().unwrap_or("--:--");
+        (format!("Drops: {} • Last {when}", state.drop_count), pal.yellow)
+    } else {
+        ("No drops".to_string(), pal.green)
+    };
+    let scale_label = format!("0–{max_scale} ms");
 
     unsafe {
         draw_text(
@@ -432,18 +478,31 @@ pub unsafe fn draw_popup_ex(hdc: HDC, state: &AppState, mode: RunMode, startup_o
             RECT::new(
                 graph_card.left + 12,
                 graph_card.top + 6,
-                graph_card.right - 130,
+                graph_card.left + 178,
                 graph_card.top + 24,
             ),
             label_font,
-            pal.text_primary,
+            header_left_col,
             DT_LEFT,
+        );
+        draw_text(
+            hdc,
+            &drop_label,
+            RECT::new(
+                graph_card.left + 178,
+                graph_card.top + 6,
+                graph_card.right - 72,
+                graph_card.top + 24,
+            ),
+            small_font,
+            drop_col,
+            DT_CENTER,
         );
         draw_text(
             hdc,
             &scale_label,
             RECT::new(
-                graph_card.right - 130,
+                graph_card.right - 72,
                 graph_card.top + 6,
                 graph_card.right - 12,
                 graph_card.top + 24,
@@ -602,39 +661,27 @@ pub unsafe fn draw_popup_ex(hdc: HDC, state: &AppState, mode: RunMode, startup_o
     };
 
     unsafe {
+        let mode_right = if mode == RunMode::Portable { 115 } else { 205 };
         draw_text(
             hdc,
             &mode_lbl,
-            RECT::new(16, POPUP_H - 36, 115, POPUP_H - 12),
+            RECT::new(16, POPUP_H - 36, mode_right, POPUP_H - 12),
             small_font,
             pal.text_muted,
             DT_LEFT,
         );
 
-        let inst_r = install_btn_rect();
-        match mode {
-            RunMode::Portable => {
-                fill_round_rect(hdc, inst_r, 8, pal.bg_card, pal.border_active);
-                draw_text(
-                    hdc,
-                    "Install on PC",
-                    inst_r,
-                    small_font,
-                    pal.border_active,
-                    DT_CENTER,
-                );
-            }
-            RunMode::Installed => {
-                fill_round_rect(hdc, inst_r, 8, pal.bg_card, pal.red);
-                draw_text(
-                    hdc,
-                    "Uninstall",
-                    inst_r,
-                    small_font,
-                    pal.red,
-                    DT_CENTER,
-                );
-            }
+        if mode == RunMode::Portable {
+            let inst_r = install_btn_rect();
+            fill_round_rect(hdc, inst_r, 8, pal.bg_card, pal.border_active);
+            draw_text(
+                hdc,
+                "Install on PC",
+                inst_r,
+                small_font,
+                pal.border_active,
+                DT_CENTER,
+            );
         }
 
         let upd_r = update_btn_rect();
