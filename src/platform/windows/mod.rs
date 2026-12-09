@@ -2,10 +2,11 @@ pub mod ffi;
 pub mod install;
 pub mod ui;
 
-use crate::config::{BAR_H, BAR_W, PING_INTERVAL_MS, POPUP_H, POPUP_W, ThemeMode};
+use crate::config::{BAR_H, BAR_W, PING_INTERVAL_MS, POPUP_H, POPUP_W, ServerTarget, ThemeMode};
 use crate::ping;
-use crate::state::AppState;
+use crate::state::{AppState, PingStatus};
 use crate::storage::{RunMode, current_run_mode};
+use crate::updater::{self, CURRENT_VERSION, UpdateInfo, UpdateState};
 use ffi::*;
 use std::ptr::{null, null_mut};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -21,6 +22,7 @@ const CMD_THEME_LIGHT: usize = 1812;
 const CMD_STARTUP: usize = 1850;
 const CMD_INSTALL: usize = 1860;
 const CMD_UNINSTALL: usize = 1861;
+const CMD_UPDATE: usize = 1870;
 const CMD_SNAP: usize = 1900;
 const CMD_EXIT: usize = 2000;
 const CMD_SERVER_BASE: usize = 1000;
@@ -113,13 +115,14 @@ unsafe fn repaint_all() {
 }
 
 unsafe fn show_bar_context_menu(hwnd: HWND) {
-    let (active_idx, popup_visible, theme_mode, targets) = {
+    let (active_idx, popup_visible, theme_mode, targets, update_state) = {
         let st = runtime().state.lock().unwrap();
         (
             st.target_idx,
             st.popup_visible,
             st.theme_mode,
             st.targets.clone(),
+            st.update_state.clone(),
         )
     };
 
@@ -179,6 +182,15 @@ unsafe fn show_bar_context_menu(hwnd: HWND) {
         }
     }
 
+    let update_label = match &update_state {
+        UpdateState::Available(info) => format!("Update Available: v{} — Install Now", info.version),
+        UpdateState::Downloading(_) => "Updating Ping Widget...".to_string(),
+        UpdateState::Checking => "Checking for Updates...".to_string(),
+        _ => format!("Check for Updates (v{CURRENT_VERSION})"),
+    };
+    let update_w = to_wide(&update_label);
+    unsafe { AppendMenuW(menu, MF_STRING, CMD_UPDATE, update_w.as_ptr()) };
+
     let snap_w = to_wide("Snap to Taskbar");
     unsafe { AppendMenuW(menu, MF_STRING, CMD_SNAP, snap_w.as_ptr()) };
     let exit_w = to_wide("Exit");
@@ -226,6 +238,10 @@ unsafe extern "system" fn bar_wnd_proc(
                 keep_on_taskbar(hwnd);
                 repaint_all();
             }
+            0
+        }
+        WM_UPDATE_EXIT => {
+            unsafe { DestroyWindow(hwnd) };
             0
         }
         WM_PAINT => {
@@ -284,6 +300,8 @@ unsafe extern "system" fn bar_wnd_proc(
                 trigger_interactive_install(hwnd);
             } else if cmd == CMD_UNINSTALL {
                 trigger_interactive_uninstall(hwnd);
+            } else if cmd == CMD_UPDATE {
+                trigger_update_action(hwnd);
             } else if cmd == CMD_SNAP {
                 runtime().state.lock().unwrap().auto_dock = true;
                 unsafe { keep_on_taskbar(hwnd) };
@@ -404,6 +422,10 @@ unsafe extern "system" fn popup_wnd_proc(
                 Some(PopupAction::UninstallFromSystem) => {
                     let bar_hwnd = runtime().bar_hwnd as HWND;
                     trigger_interactive_uninstall(bar_hwnd);
+                }
+                Some(PopupAction::UpdateAction) => {
+                    let bar_hwnd = runtime().bar_hwnd as HWND;
+                    trigger_update_action(bar_hwnd);
                 }
                 Some(PopupAction::Close) => {
                     unsafe { set_popup_visible(false) };
@@ -541,6 +563,179 @@ fn trigger_interactive_uninstall(bar_hwnd: HWND) {
     unsafe { DestroyWindow(bar_hwnd) };
 }
 
+fn spawn_update_check(notify_result: bool) {
+    let rt = runtime();
+    {
+        let mut st = rt.state.lock().unwrap();
+        if matches!(st.update_state, UpdateState::Checking | UpdateState::Downloading(_)) {
+            return;
+        }
+        st.update_state = UpdateState::Checking;
+    }
+    let bar_addr = rt.bar_hwnd;
+    let state = Arc::clone(&rt.state);
+    unsafe { PostMessageW(bar_addr as HWND, WM_PING_UPDATE, 0, 0) };
+
+    thread::spawn(move || {
+        match updater::check_for_update() {
+            Ok(Some(info)) => {
+                let ver = info.version.clone();
+                state.lock().unwrap().update_state = UpdateState::Available(info);
+                unsafe { PostMessageW(bar_addr as HWND, WM_PING_UPDATE, 0, 0) };
+                if notify_result {
+                    show_message_box(
+                        "Update Available",
+                        &format!(
+                            "Ping Widget v{ver} is available (you have v{CURRENT_VERSION}).\n\nClick \"Update v{ver}\" in the dashboard or right-click menu to install it now."
+                        ),
+                        MB_OK | MB_ICONINFORMATION,
+                    );
+                }
+            }
+            Ok(None) => {
+                state.lock().unwrap().update_state = UpdateState::UpToDate;
+                unsafe { PostMessageW(bar_addr as HWND, WM_PING_UPDATE, 0, 0) };
+                if notify_result {
+                    show_message_box(
+                        "Up to Date",
+                        &format!("You are already running the latest version (v{CURRENT_VERSION})."),
+                        MB_OK | MB_ICONINFORMATION,
+                    );
+                }
+            }
+            Err(err) => {
+                state.lock().unwrap().update_state = UpdateState::Error(err.clone());
+                unsafe { PostMessageW(bar_addr as HWND, WM_PING_UPDATE, 0, 0) };
+                if notify_result {
+                    show_message_box(
+                        "Update Check Failed",
+                        &format!("Could not check for updates:\n{err}"),
+                        MB_OK | MB_ICONINFORMATION,
+                    );
+                }
+            }
+        }
+    });
+}
+
+fn trigger_update_action(bar_hwnd: HWND) {
+    let rt = runtime();
+    let current_state = rt.state.lock().unwrap().update_state.clone();
+
+    match current_state {
+        UpdateState::Checking | UpdateState::Downloading(_) => {}
+        UpdateState::Available(info) => {
+            let ans = show_message_box(
+                "Update Ping Widget",
+                &format!(
+                    "Update Ping Widget from v{CURRENT_VERSION} to v{}?\n\n\
+                     - Downloads the official release from GitHub\n\
+                     - Verifies SHA-256 checksum automatically\n\
+                     - Updates in place and restarts Ping Widget\n\n\
+                     Update now?",
+                    info.version
+                ),
+                MB_YESNO | MB_ICONQUESTION,
+            );
+            if ans != IDYES {
+                return;
+            }
+
+            {
+                let mut st = rt.state.lock().unwrap();
+                st.update_state = UpdateState::Downloading(info.version.clone());
+            }
+            let bar_addr = bar_hwnd as usize;
+            let state = Arc::clone(&rt.state);
+            unsafe { PostMessageW(bar_addr as HWND, WM_PING_UPDATE, 0, 0) };
+
+            thread::spawn(move || match updater::download_and_apply_windows_update(&info) {
+                Ok(()) => {
+                    unsafe { PostMessageW(bar_addr as HWND, WM_UPDATE_EXIT, 0, 0) };
+                }
+                Err(err) => {
+                    state.lock().unwrap().update_state = UpdateState::Error(err.clone());
+                    unsafe { PostMessageW(bar_addr as HWND, WM_PING_UPDATE, 0, 0) };
+                    show_message_box(
+                        "Update Failed",
+                        &format!("Could not install update v{}:\n\n{err}", info.version),
+                        MB_OK | MB_ICONINFORMATION,
+                    );
+                }
+            });
+        }
+        UpdateState::Idle | UpdateState::UpToDate | UpdateState::Error(_) => {
+            spawn_update_check(true);
+        }
+    }
+}
+
+fn render_demo_screenshots(out_dir: &std::path::Path) -> Result<(), String> {
+    let _ = std::fs::create_dir_all(out_dir);
+
+    let mut demo = AppState::new(true, Some("192.168.1.1".to_string()));
+    demo.targets = vec![
+        ServerTarget::builtin("8.8.8.8", "Google DNS"),
+        ServerTarget::builtin("1.1.1.1", "Cloudflare"),
+        ServerTarget::builtin("4.2.2.4", "Level3"),
+        ServerTarget::custom("1.1.1.1:443".to_string(), "TCP Port".to_string()),
+    ];
+    demo.target_idx = 0;
+    demo.router_status = PingStatus::Online(2);
+
+    let samples: &[Option<u32>] = &[
+        Some(42), Some(46), Some(44), Some(49), Some(53), Some(45), Some(48), Some(51),
+        Some(56), Some(62), Some(49), Some(44), Some(47), Some(52), Some(59), Some(64),
+        Some(51), Some(47), Some(45), Some(118), Some(136), Some(148), Some(125), Some(96),
+        Some(71), Some(58), Some(49), Some(44), Some(46), Some(51), Some(49), Some(48),
+        Some(43), Some(47), Some(45), Some(192), None, Some(165), Some(112), Some(74),
+        Some(55), Some(48), Some(44), Some(43), Some(46), Some(45), Some(47), Some(44),
+        Some(43), Some(48), Some(46), Some(45), Some(42), Some(44), Some(49), Some(45),
+        Some(43), Some(46), Some(44), Some(47), Some(45), Some(43), Some(44), Some(43),
+    ];
+    demo.history = samples.to_vec();
+    demo.status = PingStatus::Online(43);
+
+    let update_preview = UpdateInfo {
+        version: "0.4.1".to_string(),
+        tag: "v0.4.1".to_string(),
+        asset_name: "ping-widget-windows-x86_64-portable.zip".to_string(),
+        asset_url: String::new(),
+        checksums_url: String::new(),
+        release_url: String::new(),
+    };
+
+    // Dark dashboard (Installed + Update Available + Startup ON)
+    demo.theme_mode = ThemeMode::Dark;
+    demo.update_state = UpdateState::Available(update_preview.clone());
+    unsafe {
+        render_to_bmp_file(&out_dir.join("dashboard-dark.bmp"), POPUP_W, POPUP_H, |hdc| {
+            ui::popup::draw_popup_ex(hdc, &demo, RunMode::Installed, true);
+        })
+        .map_err(|e| format!("dashboard-dark failed: {e}"))?;
+        render_to_bmp_file(&out_dir.join("taskbar-dark.bmp"), BAR_W, BAR_H, |hdc| {
+            ui::bar::draw_bar(hdc, &demo);
+        })
+        .map_err(|e| format!("taskbar-dark failed: {e}"))?;
+    }
+
+    // Light dashboard (Portable + Up to date + Startup ON)
+    demo.theme_mode = ThemeMode::Light;
+    demo.update_state = UpdateState::UpToDate;
+    unsafe {
+        render_to_bmp_file(&out_dir.join("dashboard-light.bmp"), POPUP_W, POPUP_H, |hdc| {
+            ui::popup::draw_popup_ex(hdc, &demo, RunMode::Portable, true);
+        })
+        .map_err(|e| format!("dashboard-light failed: {e}"))?;
+        render_to_bmp_file(&out_dir.join("taskbar-light.bmp"), BAR_W, BAR_H, |hdc| {
+            ui::bar::draw_bar(hdc, &demo);
+        })
+        .map_err(|e| format!("taskbar-light failed: {e}"))?;
+    }
+
+    Ok(())
+}
+
 fn handle_cli_flags() -> bool {
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() {
@@ -548,6 +743,68 @@ fn handle_cli_flags() -> bool {
     }
 
     match args[0].as_str() {
+        "--version" | "-V" => {
+            show_message_box(
+                "Ping Widget",
+                &format!("Ping Widget v{CURRENT_VERSION}"),
+                MB_OK | MB_ICONINFORMATION,
+            );
+            true
+        }
+        "--check-update" => {
+            match updater::check_for_update() {
+                Ok(Some(info)) => {
+                    show_message_box(
+                        "Update Available",
+                        &format!(
+                            "Ping Widget v{} is available (current: v{CURRENT_VERSION}).\nRun with --update or click Update inside the app.",
+                            info.version
+                        ),
+                        MB_OK | MB_ICONINFORMATION,
+                    );
+                }
+                Ok(None) => {
+                    show_message_box(
+                        "Up to Date",
+                        &format!("Ping Widget v{CURRENT_VERSION} is up to date."),
+                        MB_OK | MB_ICONINFORMATION,
+                    );
+                }
+                Err(err) => {
+                    show_message_box("Update Check Failed", &err, MB_OK | MB_ICONINFORMATION);
+                }
+            }
+            true
+        }
+        "--update" => {
+            match updater::check_for_update() {
+                Ok(Some(info)) => match updater::download_and_apply_windows_update(&info) {
+                    Ok(()) => {}
+                    Err(err) => {
+                        show_message_box("Update Failed", &err, MB_OK | MB_ICONINFORMATION);
+                    }
+                },
+                Ok(None) => {
+                    show_message_box(
+                        "Up to Date",
+                        &format!("Ping Widget v{CURRENT_VERSION} is already the latest version."),
+                        MB_OK | MB_ICONINFORMATION,
+                    );
+                }
+                Err(err) => {
+                    show_message_box("Update Check Failed", &err, MB_OK | MB_ICONINFORMATION);
+                }
+            }
+            true
+        }
+        "--render-screenshots" => {
+            let dir = args
+                .get(1)
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| std::path::PathBuf::from("docs/screenshots"));
+            let _ = render_demo_screenshots(&dir);
+            true
+        }
         "--install" => {
             let enable_startup = !args.iter().any(|a| a == "--no-startup");
             match install::install_to_system(enable_startup) {
@@ -718,6 +975,24 @@ pub fn run() {
 
             PostMessageW(bar_addr as HWND, WM_PING_UPDATE, 0, 0);
             thread::sleep(Duration::from_millis(PING_INTERVAL_MS));
+        });
+
+        // Background automatic update checker (checks 3s after launch, then every 6 hours)
+        let upd_bar_addr = bar_hwnd as usize;
+        let upd_state = Arc::clone(&state);
+        thread::spawn(move || {
+            thread::sleep(Duration::from_secs(3));
+            loop {
+                if let Ok(Some(info)) = updater::check_for_update() {
+                    let mut guard = upd_state.lock().unwrap();
+                    if !matches!(guard.update_state, UpdateState::Downloading(_)) {
+                        guard.update_state = UpdateState::Available(info);
+                    }
+                    drop(guard);
+                    PostMessageW(upd_bar_addr as HWND, WM_PING_UPDATE, 0, 0);
+                }
+                thread::sleep(Duration::from_secs(6 * 60 * 60));
+            }
         });
 
         let mut msg = std::mem::zeroed::<MSG>();

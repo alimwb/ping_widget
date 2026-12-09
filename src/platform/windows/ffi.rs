@@ -31,6 +31,7 @@ pub const WM_RBUTTONUP: u32 = 0x0205;
 pub const WM_NCLBUTTONDOWN: u32 = 0x00A1;
 pub const WM_APP: u32 = 0x8000;
 pub const WM_PING_UPDATE: u32 = WM_APP + 1;
+pub const WM_UPDATE_EXIT: u32 = WM_APP + 2;
 pub const HTCAPTION: usize = 2;
 
 pub const VK_BACK: usize = 0x08;
@@ -646,6 +647,80 @@ where
     }
 
     copied
+}
+
+/// Renders `draw_fn` into an off-screen 32-bit DIB and saves it as a standard `.bmp` file.
+pub unsafe fn render_to_bmp_file<F>(
+    path: &std::path::Path,
+    width: i32,
+    height: i32,
+    draw_fn: F,
+) -> std::io::Result<()>
+where
+    F: FnOnce(HDC),
+{
+    let screen_dc = unsafe { GetDC(null_mut()) };
+    let mem_dc = unsafe { CreateCompatibleDC(screen_dc) };
+
+    let header = BITMAPINFOHEADER {
+        bi_size: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+        bi_width: width,
+        bi_height: height,
+        bi_planes: 1,
+        bi_bit_count: 32,
+        bi_compression: 0,
+        bi_size_image: (width * height * 4) as u32,
+        bi_x_pels_per_meter: 0,
+        bi_y_pels_per_meter: 0,
+        bi_clr_used: 0,
+        bi_clr_important: 0,
+    };
+    let bmi = BITMAPINFO {
+        bmi_header: header,
+        bmi_colors: [0],
+    };
+
+    let mut bits: *mut c_void = null_mut();
+    let hbm = unsafe {
+        CreateDIBSection(mem_dc, &bmi, DIB_RGB_COLORS, &mut bits, null_mut(), 0)
+    };
+    if hbm.is_null() || bits.is_null() {
+        unsafe {
+            DeleteDC(mem_dc);
+            ReleaseDC(null_mut(), screen_dc);
+        }
+        return Err(std::io::Error::other("CreateDIBSection failed"));
+    }
+
+    let old_bmp = unsafe { SelectObject(mem_dc, hbm) };
+    draw_fn(mem_dc);
+
+    let header_size = std::mem::size_of::<BITMAPINFOHEADER>();
+    let pixels_size = (width * height * 4) as usize;
+    let file_size = (14 + header_size + pixels_size) as u32;
+    let pixel_offset = (14 + header_size) as u32;
+
+    let mut out = Vec::with_capacity(file_size as usize);
+    out.extend_from_slice(b"BM");
+    out.extend_from_slice(&file_size.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&pixel_offset.to_le_bytes());
+    unsafe {
+        let hdr_bytes = std::slice::from_raw_parts(
+            (&bmi.bmi_header as *const BITMAPINFOHEADER).cast::<u8>(),
+            header_size,
+        );
+        let px_bytes = std::slice::from_raw_parts(bits.cast::<u8>(), pixels_size);
+        out.extend_from_slice(hdr_bytes);
+        out.extend_from_slice(px_bytes);
+
+        SelectObject(mem_dc, old_bmp);
+        DeleteObject(hbm);
+        DeleteDC(mem_dc);
+        ReleaseDC(null_mut(), screen_dc);
+    }
+
+    std::fs::write(path, out)
 }
 
 /// Reads plain UTF-16 text from the Windows clipboard (for Ctrl+V in server input).

@@ -2,6 +2,7 @@ use crate::config::{BAR_H, BAR_W};
 use crate::platform::windows::ffi::*;
 use crate::platform::windows::ui::{create_ui_font, draw_dot, draw_text, fill_round_rect};
 use crate::state::{AppState, PingStatus};
+use crate::updater::UpdateState;
 
 /// Renders the compact Taskbar-docked ping pill (respects Dark / Light / System theme).
 pub unsafe fn draw_bar(hdc: HDC, state: &AppState) {
@@ -72,6 +73,12 @@ pub unsafe fn draw_bar(hdc: HDC, state: &AppState) {
         unsafe {
             FillRect(hdc, &bar_rect, b);
             DeleteObject(b);
+        }
+    }
+
+    if matches!(state.update_state, UpdateState::Available(_)) {
+        unsafe {
+            draw_dot(hdc, BAR_W - 7, 7, 3, pal.border_active);
         }
     }
 

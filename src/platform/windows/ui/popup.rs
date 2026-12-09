@@ -3,6 +3,7 @@ use crate::platform::windows::ffi::*;
 use crate::platform::windows::ui::{create_ui_font, draw_dot, draw_line, draw_text, fill_round_rect};
 use crate::state::{AppState, PingStatus};
 use crate::storage::{RunMode, current_run_mode};
+use crate::updater::{CURRENT_VERSION, UpdateState};
 
 pub enum PopupAction {
     SelectServer(usize),
@@ -16,6 +17,7 @@ pub enum PopupAction {
     ToggleStartup,
     InstallToSystem,
     UninstallFromSystem,
+    UpdateAction,
     Close,
 }
 
@@ -23,8 +25,12 @@ const fn startup_toggle_rect() -> RECT {
     RECT::new(POPUP_W - 122, POPUP_H - 36, POPUP_W - 16, POPUP_H - 12)
 }
 
+const fn update_btn_rect() -> RECT {
+    RECT::new(212, POPUP_H - 36, 322, POPUP_H - 12)
+}
+
 const fn install_btn_rect() -> RECT {
-    RECT::new(112, POPUP_H - 36, 214, POPUP_H - 12)
+    RECT::new(118, POPUP_H - 36, 206, POPUP_H - 12)
 }
 
 const fn copy_button_rect() -> RECT {
@@ -90,6 +96,9 @@ pub fn hit_test(x: i32, y: i32, state: &AppState) -> Option<PopupAction> {
     if startup_toggle_rect().contains(x, y) {
         return Some(PopupAction::ToggleStartup);
     }
+    if update_btn_rect().contains(x, y) {
+        return Some(PopupAction::UpdateAction);
+    }
     if install_btn_rect().contains(x, y) {
         return match current_run_mode() {
             RunMode::Portable => Some(PopupAction::InstallToSystem),
@@ -131,6 +140,13 @@ pub fn hit_test(x: i32, y: i32, state: &AppState) -> Option<PopupAction> {
 
 /// Renders the full theme-aware History & Server Selector Dashboard.
 pub unsafe fn draw_popup(hdc: HDC, state: &AppState) {
+    unsafe {
+        draw_popup_ex(hdc, state, current_run_mode(), is_startup_enabled());
+    }
+}
+
+/// Renders the dashboard with explicit `mode` and `startup_on` values (also used for screenshot exports).
+pub unsafe fn draw_popup_ex(hdc: HDC, state: &AppState, mode: RunMode, startup_on: bool) {
     let pal = state.palette();
     let target = state.current_target();
     let stats = state.stats();
@@ -579,19 +595,17 @@ pub unsafe fn draw_popup(hdc: HDC, state: &AppState) {
         );
     }
 
-    // ---------------- 6. Mode & Startup Footer Strip ----------------
-    let mode = current_run_mode();
-    let startup_on = is_startup_enabled();
+    // ---------------- 6. Version, Mode, Update & Startup Footer Strip ----------------
     let mode_lbl = match mode {
-        RunMode::Installed => "Mode: Installed",
-        RunMode::Portable => "Mode: Portable",
+        RunMode::Installed => format!("v{CURRENT_VERSION} • Installed"),
+        RunMode::Portable => format!("v{CURRENT_VERSION} • Portable"),
     };
 
     unsafe {
         draw_text(
             hdc,
-            mode_lbl,
-            RECT::new(18, POPUP_H - 36, 110, POPUP_H - 12),
+            &mode_lbl,
+            RECT::new(16, POPUP_H - 36, 115, POPUP_H - 12),
             small_font,
             pal.text_muted,
             DT_LEFT,
@@ -622,6 +636,54 @@ pub unsafe fn draw_popup(hdc: HDC, state: &AppState) {
                 );
             }
         }
+
+        let upd_r = update_btn_rect();
+        let (upd_bg, upd_border, upd_col, upd_font, upd_lbl) = match &state.update_state {
+            UpdateState::Idle => (
+                pal.bg_card,
+                pal.border,
+                pal.text_muted,
+                small_font,
+                "Check Update".to_string(),
+            ),
+            UpdateState::Checking => (
+                pal.bg_card,
+                pal.border,
+                pal.text_muted,
+                small_font,
+                "Checking...".to_string(),
+            ),
+            UpdateState::UpToDate => (
+                pal.bg_card,
+                pal.green,
+                pal.green,
+                small_font,
+                "Up to date".to_string(),
+            ),
+            UpdateState::Available(info) => (
+                pal.bg_card_active,
+                pal.border_active,
+                pal.border_active,
+                label_font,
+                format!("Update v{} ↓", info.version),
+            ),
+            UpdateState::Downloading(_) => (
+                pal.bg_card,
+                pal.yellow,
+                pal.yellow,
+                small_font,
+                "Updating...".to_string(),
+            ),
+            UpdateState::Error(_) => (
+                pal.bg_card,
+                pal.red,
+                pal.red,
+                small_font,
+                "Retry Update".to_string(),
+            ),
+        };
+        fill_round_rect(hdc, upd_r, 8, upd_bg, upd_border);
+        draw_text(hdc, &upd_lbl, upd_r, upd_font, upd_col, DT_CENTER);
 
         let st_r = startup_toggle_rect();
         let (st_border, st_col, st_lbl) = if startup_on {
