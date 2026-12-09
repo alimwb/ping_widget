@@ -94,6 +94,7 @@ pub const fn rgb(r: u8, g: u8, b: u8) -> u32 {
 #[derive(Clone, Copy, Debug)]
 pub struct ThemePalette {
     pub bg_main: u32,
+    pub bg_alert: u32,
     pub bg_card: u32,
     pub bg_card_active: u32,
     pub bg_input: u32,
@@ -110,6 +111,7 @@ pub struct ThemePalette {
 
 pub const DARK_PALETTE: ThemePalette = ThemePalette {
     bg_main: rgb(19, 21, 28),
+    bg_alert: rgb(62, 18, 26),
     bg_card: rgb(28, 31, 41),
     bg_card_active: rgb(35, 46, 68),
     bg_input: rgb(14, 16, 22),
@@ -126,6 +128,7 @@ pub const DARK_PALETTE: ThemePalette = ThemePalette {
 
 pub const LIGHT_PALETTE: ThemePalette = ThemePalette {
     bg_main: rgb(244, 246, 250),
+    bg_alert: rgb(255, 226, 230),
     bg_card: rgb(255, 255, 255),
     bg_card_active: rgb(232, 242, 255),
     bg_input: rgb(255, 255, 255),

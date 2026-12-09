@@ -1,6 +1,6 @@
 use crate::config::{
-    MAX_HISTORY, MAX_SERVERS, ServerTarget, ThemeMode, ThemePalette, default_targets,
-    resolve_palette,
+    MAX_HISTORY, MAX_SERVERS, ServerTarget, ThemeMode, ThemePalette, YELLOW_MAX_MS,
+    default_targets, resolve_palette,
 };
 use crate::ping::parse_tcp_target;
 use crate::storage::{is_valid_host, load_config, save_config};
@@ -29,8 +29,14 @@ pub struct AppState {
     pub router_host: Option<String>,
     pub router_status: PingStatus,
     pub targets: Vec<ServerTarget>,
+    pub server_pings: Vec<PingStatus>,
     pub target_idx: usize,
     pub history: Vec<Option<u32>>,
+    pub drop_count: u32,
+    pub last_drop_time: Option<String>,
+    pub paused: bool,
+    pub alert_blink_enabled: bool,
+    pub blink_phase: bool,
     pub theme_mode: ThemeMode,
     pub system_is_dark: bool,
     pub auto_dock: bool,
@@ -42,6 +48,53 @@ pub struct AppState {
     pub update_state: UpdateState,
 }
 
+/// Returns the current local time formatted as `"HH:MM"` with zero external dependencies.
+pub fn current_local_hhmm() -> String {
+    #[cfg(target_os = "windows")]
+    {
+        #[repr(C)]
+        struct SystemTime {
+            year: u16,
+            month: u16,
+            day_of_week: u16,
+            day: u16,
+            hour: u16,
+            minute: u16,
+            second: u16,
+            milliseconds: u16,
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetLocalTime(lp_system_time: *mut SystemTime);
+        }
+        let mut st = SystemTime {
+            year: 0,
+            month: 0,
+            day_of_week: 0,
+            day: 0,
+            hour: 0,
+            minute: 0,
+            second: 0,
+            milliseconds: 0,
+        };
+        unsafe { GetLocalTime(&mut st) };
+        format!("{:02}:{:02}", st.hour, st.minute)
+    }
+
+    #[cfg(not(target_os = "windows"))]
+    {
+        std::process::Command::new("date")
+            .arg("+%H:%M")
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "--:--".to_string())
+    }
+}
+
 impl AppState {
     pub fn new(system_is_dark: bool, router_host: Option<String>) -> Self {
         let saved = load_config();
@@ -51,14 +104,21 @@ impl AppState {
                 targets.push(custom);
             }
         }
+        let server_pings = vec![PingStatus::Checking; targets.len()];
 
         Self {
             status: PingStatus::Checking,
             router_host,
             router_status: PingStatus::Checking,
             targets,
+            server_pings,
             target_idx: 0,
             history: Vec::with_capacity(MAX_HISTORY),
+            drop_count: 0,
+            last_drop_time: None,
+            paused: false,
+            alert_blink_enabled: saved.alert_blink,
+            blink_phase: false,
             theme_mode: saved.theme,
             system_is_dark,
             auto_dock: true,
@@ -88,23 +148,75 @@ impl AppState {
         self.copied_until = Some(Instant::now() + Duration::from_secs(2));
     }
 
+    /// Returns `true` when the visual alert blink should be active (Offline or latency > 180 ms).
+    pub fn is_alert_active(&self) -> bool {
+        if !self.alert_blink_enabled || self.paused {
+            return false;
+        }
+        match self.status {
+            PingStatus::Offline => true,
+            PingStatus::Online(ms) => ms > YELLOW_MAX_MS,
+            PingStatus::Checking => false,
+        }
+    }
+
+    pub fn toggle_pause(&mut self) {
+        self.paused = !self.paused;
+        if self.paused {
+            self.blink_phase = false;
+        }
+    }
+
+    pub fn toggle_alert_blink(&mut self) {
+        self.alert_blink_enabled = !self.alert_blink_enabled;
+        if !self.alert_blink_enabled {
+            self.blink_phase = false;
+        }
+        save_config(self.theme_mode, self.alert_blink_enabled, &self.targets);
+    }
+
+    pub fn record_server_ping(&mut self, host: &str, result: PingStatus) {
+        if let Some(idx) = self.targets.iter().position(|t| t.host == host) {
+            if idx < self.server_pings.len() {
+                self.server_pings[idx] = result;
+            }
+        }
+    }
+
     pub fn record_result(&mut self, result: PingStatus) {
+        if self.paused {
+            return;
+        }
         let sample = match result {
             PingStatus::Online(ms) => Some(ms),
-            _ => None,
+            PingStatus::Offline => {
+                self.drop_count = self.drop_count.saturating_add(1);
+                self.last_drop_time = Some(current_local_hhmm());
+                None
+            }
+            PingStatus::Checking => None,
         };
         if self.history.len() >= MAX_HISTORY {
             self.history.remove(0);
         }
         self.history.push(sample);
-        self.status = result;
+        self.status = result.clone();
+        if self.target_idx < self.server_pings.len() {
+            self.server_pings[self.target_idx] = result;
+        }
     }
 
     pub fn switch_target(&mut self, idx: usize) {
         if idx < self.targets.len() && idx != self.target_idx {
             self.target_idx = idx;
-            self.status = PingStatus::Checking;
+            self.status = self
+                .server_pings
+                .get(idx)
+                .cloned()
+                .unwrap_or(PingStatus::Checking);
             self.history.clear();
+            self.drop_count = 0;
+            self.last_drop_time = None;
         }
     }
 
@@ -134,32 +246,42 @@ impl AppState {
 
         self.targets
             .push(ServerTarget::custom(host.to_string(), label.to_string()));
+        self.server_pings.push(PingStatus::Checking);
         let new_idx = self.targets.len() - 1;
         self.switch_target(new_idx);
         self.adding_server = false;
         self.input_buffer.clear();
         self.input_error = None;
-        save_config(self.theme_mode, &self.targets);
+        save_config(self.theme_mode, self.alert_blink_enabled, &self.targets);
         true
     }
 
     pub fn remove_custom_server(&mut self, idx: usize) {
         if idx < self.targets.len() && self.targets[idx].is_custom {
             self.targets.remove(idx);
+            if idx < self.server_pings.len() {
+                self.server_pings.remove(idx);
+            }
             if self.target_idx == idx {
                 self.target_idx = 0;
-                self.status = PingStatus::Checking;
+                self.status = self
+                    .server_pings
+                    .first()
+                    .cloned()
+                    .unwrap_or(PingStatus::Checking);
                 self.history.clear();
+                self.drop_count = 0;
+                self.last_drop_time = None;
             } else if self.target_idx > idx {
                 self.target_idx -= 1;
             }
-            save_config(self.theme_mode, &self.targets);
+            save_config(self.theme_mode, self.alert_blink_enabled, &self.targets);
         }
     }
 
     pub fn set_theme_mode(&mut self, mode: ThemeMode) {
         self.theme_mode = mode;
-        save_config(self.theme_mode, &self.targets);
+        save_config(self.theme_mode, self.alert_blink_enabled, &self.targets);
     }
 
     pub fn cycle_theme(&mut self) {
@@ -168,6 +290,8 @@ impl AppState {
 
     pub fn clear_history(&mut self) {
         self.history.clear();
+        self.drop_count = 0;
+        self.last_drop_time = None;
     }
 
     pub fn stats(&self) -> PingStats {
@@ -246,5 +370,27 @@ mod tests {
         assert_eq!(s.max_ms, Some(80));
         assert_eq!(s.jitter_ms, Some(20));
         assert!((s.loss_pct - 25.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn pause_freezes_recording_and_tracks_drops_and_alerts() {
+        let mut st = AppState::new(true, None);
+        st.alert_blink_enabled = true;
+        st.record_result(PingStatus::Online(45));
+        assert_eq!(st.history.len(), 1);
+        assert_eq!(st.drop_count, 0);
+        assert!(!st.is_alert_active());
+
+        st.record_result(PingStatus::Offline);
+        assert_eq!(st.history.len(), 2);
+        assert_eq!(st.drop_count, 1);
+        assert!(st.last_drop_time.is_some());
+        assert!(st.is_alert_active());
+
+        st.toggle_pause();
+        assert!(st.paused);
+        assert!(!st.is_alert_active());
+        st.record_result(PingStatus::Online(30));
+        assert_eq!(st.history.len(), 2); // frozen while paused!
     }
 }

@@ -4,6 +4,7 @@ use std::path::{Path, PathBuf};
 
 pub struct SavedConfig {
     pub theme: ThemeMode,
+    pub alert_blink: bool,
     pub custom_servers: Vec<ServerTarget>,
 }
 
@@ -11,6 +12,7 @@ impl Default for SavedConfig {
     fn default() -> Self {
         Self {
             theme: ThemeMode::System,
+            alert_blink: true,
             custom_servers: Vec::new(),
         }
     }
@@ -104,11 +106,11 @@ pub fn load_config() -> SavedConfig {
     parse_config(&content)
 }
 
-pub fn save_config(theme: ThemeMode, servers: &[ServerTarget]) {
+pub fn save_config(theme: ThemeMode, alert_blink: bool, servers: &[ServerTarget]) {
     let Some(path) = config_path() else {
         return;
     };
-    let content = serialize_config(theme, servers);
+    let content = serialize_config(theme, alert_blink, servers);
     let _ = fs::write(path, content);
 }
 
@@ -118,6 +120,8 @@ pub fn parse_config(content: &str) -> SavedConfig {
         let line = line.trim();
         if let Some(val) = line.strip_prefix("theme=") {
             cfg.theme = ThemeMode::from_str(val);
+        } else if let Some(val) = line.strip_prefix("blink=") {
+            cfg.alert_blink = !matches!(val.trim().to_ascii_lowercase().as_str(), "0" | "false" | "off");
         } else if let Some(val) = line.strip_prefix("server=") {
             let mut parts = val.splitn(2, '|');
             let host = parts.next().unwrap_or("").trim();
@@ -137,8 +141,12 @@ pub fn parse_config(content: &str) -> SavedConfig {
     cfg
 }
 
-pub fn serialize_config(theme: ThemeMode, servers: &[ServerTarget]) -> String {
-    let mut out = format!("theme={}\n", theme.as_str());
+pub fn serialize_config(theme: ThemeMode, alert_blink: bool, servers: &[ServerTarget]) -> String {
+    let mut out = format!(
+        "theme={}\nblink={}\n",
+        theme.as_str(),
+        if alert_blink { "on" } else { "off" }
+    );
     for srv in servers.iter().filter(|s| s.is_custom) {
         out.push_str(&format!("server={}|{}\n", srv.host, srv.name));
     }
@@ -178,9 +186,10 @@ mod tests {
             ServerTarget::builtin("8.8.8.8", "Google DNS"),
             ServerTarget::custom("185.10.20.30".into(), "My VPS".into()),
         ];
-        let text = serialize_config(ThemeMode::Light, &servers);
+        let text = serialize_config(ThemeMode::Light, false, &servers);
         let parsed = parse_config(&text);
         assert_eq!(parsed.theme, ThemeMode::Light);
+        assert!(!parsed.alert_blink);
         assert_eq!(parsed.custom_servers.len(), 1);
         assert_eq!(parsed.custom_servers[0].host, "185.10.20.30");
         assert_eq!(parsed.custom_servers[0].name, "My VPS");
