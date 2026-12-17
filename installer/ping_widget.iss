@@ -1,7 +1,7 @@
 ; Inno Setup Script for Ping Widget (Per-User Installer — No Admin Required)
 
 #ifndef AppVersion
-  #define AppVersion "0.4.3"
+  #define AppVersion "0.4.4"
 #endif
 #ifndef SourceExe
   #define SourceExe "..\target\release\ping_widget.exe"
