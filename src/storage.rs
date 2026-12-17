@@ -12,7 +12,7 @@ impl Default for SavedConfig {
     fn default() -> Self {
         Self {
             theme: ThemeMode::System,
-            alert_blink: true,
+            alert_blink: false,
             custom_servers: Vec::new(),
         }
     }
@@ -121,7 +121,7 @@ pub fn parse_config(content: &str) -> SavedConfig {
         if let Some(val) = line.strip_prefix("theme=") {
             cfg.theme = ThemeMode::from_str(val);
         } else if let Some(val) = line.strip_prefix("blink=") {
-            cfg.alert_blink = !matches!(val.trim().to_ascii_lowercase().as_str(), "0" | "false" | "off");
+            cfg.alert_blink = matches!(val.trim().to_ascii_lowercase().as_str(), "1" | "true" | "on");
         } else if let Some(val) = line.strip_prefix("server=") {
             let mut parts = val.splitn(2, '|');
             let host = parts.next().unwrap_or("").trim();
@@ -186,13 +186,17 @@ mod tests {
             ServerTarget::builtin("8.8.8.8", "Google DNS"),
             ServerTarget::custom("185.10.20.30".into(), "My VPS".into()),
         ];
-        let text = serialize_config(ThemeMode::Light, false, &servers);
+        assert!(!SavedConfig::default().alert_blink);
+        let text = serialize_config(ThemeMode::Light, true, &servers);
         let parsed = parse_config(&text);
         assert_eq!(parsed.theme, ThemeMode::Light);
-        assert!(!parsed.alert_blink);
+        assert!(parsed.alert_blink);
         assert_eq!(parsed.custom_servers.len(), 1);
         assert_eq!(parsed.custom_servers[0].host, "185.10.20.30");
         assert_eq!(parsed.custom_servers[0].name, "My VPS");
+
+        let off_text = serialize_config(ThemeMode::Dark, false, &servers);
+        assert!(!parse_config(&off_text).alert_blink);
     }
 
     #[test]

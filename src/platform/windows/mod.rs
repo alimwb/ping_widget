@@ -448,6 +448,10 @@ unsafe extern "system" fn popup_wnd_proc(
                     runtime().state.lock().unwrap().clear_history();
                     unsafe { repaint_all() };
                 }
+                Some(PopupAction::ToggleBlink) => {
+                    runtime().state.lock().unwrap().toggle_alert_blink();
+                    unsafe { repaint_all() };
+                }
                 Some(PopupAction::ToggleStartup) => {
                     let currently_on = is_startup_enabled();
                     set_startup_enabled(!currently_on);
@@ -721,16 +725,17 @@ fn render_demo_screenshots(out_dir: &std::path::Path) -> Result<(), String> {
     demo.status = PingStatus::Online(43);
 
     let update_preview = UpdateInfo {
-        version: "0.4.2".to_string(),
-        tag: "v0.4.2".to_string(),
+        version: "0.4.4".to_string(),
+        tag: "v0.4.4".to_string(),
         asset_name: "ping-widget-windows-x86_64-portable.zip".to_string(),
         asset_url: String::new(),
         checksums_url: String::new(),
         release_url: String::new(),
     };
 
-    // Dark dashboard (Installed + Update Available + Startup ON)
+    // Dark dashboard (Installed + Blink OFF + Update Available + Startup ON)
     demo.theme_mode = ThemeMode::Dark;
+    demo.alert_blink_enabled = false;
     demo.update_state = UpdateState::Available(update_preview.clone());
     unsafe {
         render_to_bmp_file(&out_dir.join("dashboard-dark.bmp"), POPUP_W, POPUP_H, |hdc| {
@@ -743,8 +748,9 @@ fn render_demo_screenshots(out_dir: &std::path::Path) -> Result<(), String> {
         .map_err(|e| format!("taskbar-dark failed: {e}"))?;
     }
 
-    // Light dashboard (Portable + Up to date + Startup ON)
+    // Light dashboard (Portable + Blink ON + Up to date + Startup ON)
     demo.theme_mode = ThemeMode::Light;
+    demo.alert_blink_enabled = true;
     demo.update_state = UpdateState::UpToDate;
     unsafe {
         render_to_bmp_file(&out_dir.join("dashboard-light.bmp"), POPUP_W, POPUP_H, |hdc| {

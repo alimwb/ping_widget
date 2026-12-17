@@ -15,6 +15,7 @@ pub enum PopupAction {
     CopyScreenshot,
     TogglePause,
     ClearHistory,
+    ToggleBlink,
     ToggleStartup,
     InstallToSystem,
     UpdateAction,
@@ -22,15 +23,19 @@ pub enum PopupAction {
 }
 
 const fn startup_toggle_rect() -> RECT {
-    RECT::new(POPUP_W - 122, POPUP_H - 36, POPUP_W - 16, POPUP_H - 12)
+    RECT::new(POPUP_W - 118, POPUP_H - 36, POPUP_W - 16, POPUP_H - 12)
 }
 
 const fn update_btn_rect() -> RECT {
-    RECT::new(212, POPUP_H - 36, 322, POPUP_H - 12)
+    RECT::new(224, POPUP_H - 36, 326, POPUP_H - 12)
+}
+
+const fn blink_toggle_rect() -> RECT {
+    RECT::new(140, POPUP_H - 36, 218, POPUP_H - 12)
 }
 
 const fn install_btn_rect() -> RECT {
-    RECT::new(118, POPUP_H - 36, 206, POPUP_H - 12)
+    RECT::new(72, POPUP_H - 36, 134, POPUP_H - 12)
 }
 
 const fn pause_button_rect() -> RECT {
@@ -105,6 +110,9 @@ pub fn hit_test(x: i32, y: i32, state: &AppState) -> Option<PopupAction> {
     }
     if update_btn_rect().contains(x, y) {
         return Some(PopupAction::UpdateAction);
+    }
+    if blink_toggle_rect().contains(x, y) {
+        return Some(PopupAction::ToggleBlink);
     }
     if current_run_mode() == RunMode::Portable && install_btn_rect().contains(x, y) {
         return Some(PopupAction::InstallToSystem);
@@ -654,14 +662,14 @@ pub unsafe fn draw_popup_ex(hdc: HDC, state: &AppState, mode: RunMode, startup_o
         );
     }
 
-    // ---------------- 6. Version, Mode, Update & Startup Footer Strip ----------------
+    // ---------------- 6. Version, Mode, Blink, Update & Startup Footer Strip ----------------
     let mode_lbl = match mode {
         RunMode::Installed => format!("v{CURRENT_VERSION} • Installed"),
-        RunMode::Portable => format!("v{CURRENT_VERSION} • Portable"),
+        RunMode::Portable => format!("v{CURRENT_VERSION}"),
     };
 
     unsafe {
-        let mode_right = if mode == RunMode::Portable { 115 } else { 205 };
+        let mode_right = if mode == RunMode::Portable { 68 } else { 134 };
         draw_text(
             hdc,
             &mode_lbl,
@@ -676,13 +684,30 @@ pub unsafe fn draw_popup_ex(hdc: HDC, state: &AppState, mode: RunMode, startup_o
             fill_round_rect(hdc, inst_r, 8, pal.bg_card, pal.border_active);
             draw_text(
                 hdc,
-                "Install on PC",
+                "Install",
                 inst_r,
                 small_font,
                 pal.border_active,
                 DT_CENTER,
             );
         }
+
+        let blk_r = blink_toggle_rect();
+        let (blk_border, blk_col, blk_lbl) = if state.alert_blink_enabled {
+            (pal.yellow, pal.yellow, "Blink: ON")
+        } else {
+            (pal.border, pal.text_muted, "Blink: OFF")
+        };
+        fill_round_rect(hdc, blk_r, 8, pal.bg_card, blk_border);
+        draw_dot(hdc, blk_r.left + 10, (blk_r.top + blk_r.bottom) / 2, 3, blk_col);
+        draw_text(
+            hdc,
+            blk_lbl,
+            RECT::new(blk_r.left + 15, blk_r.top, blk_r.right - 4, blk_r.bottom),
+            small_font,
+            blk_col,
+            DT_CENTER,
+        );
 
         let upd_r = update_btn_rect();
         let (upd_bg, upd_border, upd_col, upd_font, upd_lbl) = match &state.update_state {
