@@ -21,7 +21,7 @@ An ultra-lightweight, **zero-dependency** Rust application that docks cleanly on
 ## ✨ Features
 
 - **Zero External Dependencies:** Compiles offline in under 1 second into a tiny native binary with minimal RAM and CPU usage.
-- **Taskbar-Docked Pill & Blink Alert (Windows):** Sits neatly next to the system tray/clock without blocking any windows, flashes red smoothly when internet drops (`OFFLINE`) or spikes (`>180 ms`), and shows a blue indicator dot whenever a new update is available.
+- **Taskbar-Docked Pill & Optional Blink Alert (Windows):** Sits neatly next to the system tray/clock without blocking any windows, optionally flashes red when internet drops (`OFFLINE`) or spikes (`>180 ms`) if enabled (`Blink: OFF` by default), and shows a blue indicator dot whenever a new update is available.
 - **Screenshot-Ready History Dashboard:** Click the taskbar bar to open a live dashboard with:
   - **AVG**, **MIN / MAX**, **JITTER**, **PACKET LOSS %**, and **Drop Count + Last Drop Time** (`Drops: 1 • Last 09:42`)
   - **Live Multi-Server Comparison:** Every server card continuously shows its own live latency (`43ms`, `51ms`, `67ms`) so you can tell at a glance whether a spike affects one server or your entire connection
@@ -51,7 +51,8 @@ An ultra-lightweight, **zero-dependency** Rust application that docks cleanly on
 | **`Pause` / `Resume`** in dashboard | Freeze or resume the live chart & ping sampling (ideal for taking screenshots) |
 | **`+ Add Server`** in dashboard | Type or `Ctrl+V` an IP, domain, or `host:port`, press `Enter` |
 | **`Copy`** in dashboard | Copy a clean screenshot of the dashboard to clipboard |
-| **`Install on PC`** (Portable) | Install per-user cleanly (uninstall anytime from Windows Installed Apps or Start Menu) |
+| **`Blink: OFF / ON`** in dashboard | Opt-in toggle for taskbar red blink alerts on drops or high latency (`>180 ms`) — OFF by default |
+| **`Install`** (Portable) | Install per-user cleanly (uninstall anytime from Windows Installed Apps or Start Menu) |
 | **`Check Update` / `Update vX.Y.Z ↓`** | Check GitHub Releases or download, verify SHA-256, update & restart |
 | **`Startup: ON / OFF`** | Toggle automatic launch when Windows starts |
 
