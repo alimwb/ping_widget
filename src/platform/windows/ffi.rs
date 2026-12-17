@@ -82,9 +82,12 @@ pub const MB_YESNO: u32 = 0x0000_0004;
 pub const MB_ICONINFORMATION: u32 = 0x0000_0040;
 pub const MB_ICONQUESTION: u32 = 0x0000_0020;
 pub const IDYES: i32 = 6;
+pub const MONITOR_DEFAULTTONEAREST: u32 = 2;
+pub const MONITORINFOF_PRIMARY: u32 = 1;
 
 // ---------------- Win32 Types ----------------
 pub type HWND = *mut c_void;
+pub type HMONITOR = *mut c_void;
 pub type HDC = *mut c_void;
 pub type HINSTANCE = *mut c_void;
 pub type HICON = *mut c_void;
@@ -123,6 +126,14 @@ impl RECT {
 pub struct POINT {
     pub x: i32,
     pub y: i32,
+}
+
+#[repr(C)]
+pub struct MONITORINFO {
+    pub cb_size: u32,
+    pub rc_monitor: RECT,
+    pub rc_work: RECT,
+    pub dw_flags: u32,
 }
 
 #[repr(C)]
@@ -314,6 +325,8 @@ unsafe extern "system" {
     pub fn GetDC(hwnd: HWND) -> HDC;
     pub fn ReleaseDC(hwnd: HWND, hdc: HDC) -> i32;
     pub fn MessageBoxW(hwnd: HWND, lp_text: *const u16, lp_caption: *const u16, u_type: u32) -> i32;
+    pub fn MonitorFromWindow(hwnd: HWND, dw_flags: u32) -> HMONITOR;
+    pub fn GetMonitorInfoW(hmonitor: HMONITOR, lpmi: *mut MONITORINFO) -> i32;
 }
 
 #[link(name = "gdi32")]
@@ -761,6 +774,24 @@ unsafe fn decode_clipboard_text(ptr: *const u16, bytes: usize) -> Option<String>
     Some(String::from_utf16_lossy(text))
 }
 
+unsafe fn get_monitor_info(hwnd: HWND) -> Option<MONITORINFO> {
+    let hmon = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+    if hmon.is_null() {
+        return None;
+    }
+    let mut mi = MONITORINFO {
+        cb_size: std::mem::size_of::<MONITORINFO>() as u32,
+        rc_monitor: RECT::new(0, 0, 0, 0),
+        rc_work: RECT::new(0, 0, 0, 0),
+        dw_flags: 0,
+    };
+    if unsafe { GetMonitorInfoW(hmon, &mut mi) } != 0 {
+        Some(mi)
+    } else {
+        None
+    }
+}
+
 pub unsafe fn compute_taskbar_pos() -> (i32, i32) {
     let tb_class = to_wide("Shell_TrayWnd");
     let tray_class = to_wide("TrayNotifyWnd");
@@ -787,28 +818,75 @@ pub unsafe fn compute_taskbar_pos() -> (i32, i32) {
     (x, y)
 }
 
+/// Computes the taskbar docking position on whichever monitor `bar_hwnd` currently resides on.
+pub unsafe fn compute_taskbar_pos_for(bar_hwnd: HWND) -> (i32, i32) {
+    if let Some(mi) = unsafe { get_monitor_info(bar_hwnd) } {
+        if (mi.dw_flags & MONITORINFOF_PRIMARY) != 0 {
+            return unsafe { compute_taskbar_pos() };
+        }
+        let bottom_tb = mi.rc_monitor.bottom - mi.rc_work.bottom;
+        if bottom_tb >= BAR_H {
+            let x = (mi.rc_work.right - BAR_W - 120).max(mi.rc_work.left + 8);
+            let y = mi.rc_work.bottom + (bottom_tb - BAR_H) / 2;
+            return (x, y);
+        }
+        let top_tb = mi.rc_work.top - mi.rc_monitor.top;
+        if top_tb >= BAR_H {
+            let x = (mi.rc_work.right - BAR_W - 120).max(mi.rc_work.left + 8);
+            let y = mi.rc_monitor.top + (top_tb - BAR_H) / 2;
+            return (x, y);
+        }
+        return (
+            (mi.rc_work.right - BAR_W - 12).max(mi.rc_work.left + 8),
+            (mi.rc_work.bottom - BAR_H - 12).max(mi.rc_work.top + 8),
+        );
+    }
+    unsafe { compute_taskbar_pos() }
+}
+
+/// Pure multi-monitor popup placement relative to `bar_rect` inside the monitor's `work` area.
+/// Opens above the pill by default, flips below when near the top edge, and stays strictly
+/// inside the active monitor's bounds (including negative coordinates on left/top monitors).
+pub fn compute_popup_pos_in_work_area(bar_rect: RECT, work: RECT) -> (i32, i32) {
+    let min_x = work.left + 12;
+    let max_x = (work.right - POPUP_W - 12).max(min_x);
+    let x = (bar_rect.right - POPUP_W).clamp(min_x, max_x);
+
+    let min_y = work.top + 12;
+    let max_y = (work.bottom - POPUP_H - 12).max(min_y);
+    let above_y = bar_rect.top - POPUP_H - 10;
+    let desired_y = if above_y >= work.top + 8 {
+        above_y
+    } else {
+        bar_rect.bottom + 10
+    };
+    let y = desired_y.clamp(min_y, max_y);
+    (x, y)
+}
+
 pub unsafe fn compute_popup_pos(bar_hwnd: HWND) -> (i32, i32) {
     let mut bar_rect = RECT::new(0, 0, 0, 0);
     unsafe { GetWindowRect(bar_hwnd, &mut bar_rect) };
 
-    let tb_class = to_wide("Shell_TrayWnd");
-    let tb_hwnd = unsafe { FindWindowW(tb_class.as_ptr(), null()) };
-    let mut tb_rect = RECT::new(0, 0, 1920, 1080);
-    if !tb_hwnd.is_null() {
-        unsafe { GetWindowRect(tb_hwnd, &mut tb_rect) };
+    if let Some(mi) = unsafe { get_monitor_info(bar_hwnd) } {
+        return compute_popup_pos_in_work_area(bar_rect, mi.rc_work);
     }
 
-    let desired_x = bar_rect.right - POPUP_W;
-    let x = desired_x
-        .min(tb_rect.right - POPUP_W - 12)
-        .max(tb_rect.left + 12);
-    let y = (tb_rect.top - POPUP_H - 10).max(12);
-    (x, y)
+    let tb_class = to_wide("Shell_TrayWnd");
+    let tb_hwnd = unsafe { FindWindowW(tb_class.as_ptr(), null()) };
+    let mut work = RECT::new(0, 0, 1920, 1040);
+    if !tb_hwnd.is_null() {
+        let mut tb_rect = RECT::new(0, 0, 0, 0);
+        unsafe { GetWindowRect(tb_hwnd, &mut tb_rect) };
+        work = RECT::new(tb_rect.left, 0, tb_rect.right, tb_rect.top);
+    }
+    compute_popup_pos_in_work_area(bar_rect, work)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::decode_clipboard_text;
+    use super::{RECT, compute_popup_pos_in_work_area, decode_clipboard_text};
+    use crate::config::{BAR_H, BAR_W, POPUP_H, POPUP_W};
 
     #[test]
     fn clipboard_text_respects_allocation_and_paste_limit() {
@@ -833,5 +911,41 @@ mod tests {
             unsafe { decode_clipboard_text(data.as_ptr(), std::mem::size_of_val(&data)) }.as_deref(),
             Some("Ω")
         );
+    }
+
+    #[test]
+    fn popup_stays_on_secondary_right_monitor() {
+        let work = RECT::new(1920, 0, 3840, 1032);
+        let bar = RECT::new(3500, 1037, 3500 + BAR_W, 1037 + BAR_H);
+        let (x, y) = compute_popup_pos_in_work_area(bar, work);
+        assert!(x >= work.left + 12 && x + POPUP_W <= work.right - 12);
+        assert!(y >= work.top + 12 && y + POPUP_H <= work.bottom - 12);
+    }
+
+    #[test]
+    fn popup_stays_on_secondary_left_monitor_with_negative_x() {
+        let work = RECT::new(-1920, 0, 0, 1032);
+        let bar = RECT::new(-300, 1037, -300 + BAR_W, 1037 + BAR_H);
+        let (x, y) = compute_popup_pos_in_work_area(bar, work);
+        assert!(x >= work.left + 12 && x + POPUP_W <= work.right - 12);
+        assert!(y >= work.top + 12 && y + POPUP_H <= work.bottom - 12);
+    }
+
+    #[test]
+    fn popup_stays_on_secondary_top_monitor_with_negative_y() {
+        let work = RECT::new(0, -1080, 1920, -48);
+        let bar = RECT::new(1600, -43, 1600 + BAR_W, -43 + BAR_H);
+        let (x, y) = compute_popup_pos_in_work_area(bar, work);
+        assert!(x >= work.left + 12 && x + POPUP_W <= work.right - 12);
+        assert!(y >= work.top + 12 && y + POPUP_H <= work.bottom - 12);
+    }
+
+    #[test]
+    fn popup_flips_below_pill_near_top_of_monitor() {
+        let work = RECT::new(1920, 0, 3840, 1032);
+        let bar = RECT::new(2400, 20, 2400 + BAR_W, 20 + BAR_H);
+        let (x, y) = compute_popup_pos_in_work_area(bar, work);
+        assert!(x >= work.left + 12 && x + POPUP_W <= work.right - 12);
+        assert_eq!(y, bar.bottom + 10);
     }
 }

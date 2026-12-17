@@ -44,7 +44,7 @@ fn runtime() -> &'static AppRuntime {
 unsafe fn keep_on_taskbar(hwnd: HWND) {
     let auto_dock = runtime().state.lock().unwrap().auto_dock;
     if auto_dock {
-        let (x, y) = unsafe { compute_taskbar_pos() };
+        let (x, y) = unsafe { compute_taskbar_pos_for(hwnd) };
         unsafe {
             SetWindowPos(
                 hwnd,
@@ -291,6 +291,9 @@ unsafe extern "system" fn bar_wnd_proc(
                 unsafe {
                     ReleaseCapture();
                     SendMessageW(hwnd, WM_NCLBUTTONDOWN, HTCAPTION, 0);
+                }
+                if runtime().state.lock().unwrap().popup_visible {
+                    unsafe { set_popup_visible(true) };
                 }
             } else {
                 let next_visible = !runtime().state.lock().unwrap().popup_visible;
