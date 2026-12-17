@@ -87,8 +87,8 @@ jobs:
 
   build-macos:
     name: Build (macOS arm64 + x86_64)
-    runs-on: macos-14
-    timeout-minutes: 10
+    runs-on: macos-latest
+    timeout-minutes: 15
     continue-on-error: true
     steps:
       - name: Checkout
