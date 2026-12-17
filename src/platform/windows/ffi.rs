@@ -19,6 +19,8 @@ pub const SWP_SHOWWINDOW: u32 = 0x0040;
 pub const SW_HIDE: i32 = 0;
 
 pub const WM_DESTROY: u32 = 0x0002;
+pub const WM_ACTIVATE: u32 = 0x0006;
+pub const WA_INACTIVE: usize = 0;
 pub const WM_PAINT: u32 = 0x000F;
 pub const WM_ERASEBKGND: u32 = 0x0014;
 pub const WM_SETTINGCHANGE: u32 = 0x001A;
@@ -53,6 +55,7 @@ pub const MF_STRING: u32 = 0x0000_0000;
 pub const MF_CHECKED: u32 = 0x0000_0008;
 pub const MF_SEPARATOR: u32 = 0x0000_0800;
 pub const TPM_RIGHTBUTTON: u32 = 0x0002;
+pub const TPM_TOPALIGN: u32 = 0x0000;
 pub const TPM_BOTTOMALIGN: u32 = 0x0020;
 
 pub const TRANSPARENT: i32 = 1;
@@ -772,6 +775,14 @@ unsafe fn decode_clipboard_text(ptr: *const u16, bytes: usize) -> Option<String>
     }
     let text = unsafe { std::slice::from_raw_parts(ptr, len) };
     Some(String::from_utf16_lossy(text))
+}
+
+/// Returns the work area of whichever monitor `hwnd` currently resides on.
+pub unsafe fn monitor_work_area(hwnd: HWND) -> RECT {
+    if let Some(mi) = unsafe { get_monitor_info(hwnd) } {
+        return mi.rc_work;
+    }
+    RECT::new(0, 0, 1920, 1040)
 }
 
 unsafe fn get_monitor_info(hwnd: HWND) -> Option<MONITORINFO> {

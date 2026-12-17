@@ -8,8 +8,8 @@ pub const GREEN_MAX_MS: u32 = 100;
 pub const YELLOW_MAX_MS: u32 = 180;
 
 // Windows UI dimensions
-pub const BAR_W: i32 = 138;
-pub const BAR_H: i32 = 38;
+pub const BAR_W: i32 = 84;
+pub const BAR_H: i32 = 32;
 pub const POPUP_W: i32 = 450;
 pub const POPUP_H: i32 = 450;
 

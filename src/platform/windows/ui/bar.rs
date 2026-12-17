@@ -4,8 +4,8 @@ use crate::platform::windows::ui::{create_ui_font, draw_dot, draw_text, fill_rou
 use crate::state::{AppState, PingStatus};
 use crate::updater::UpdateState;
 
-/// Renders the compact Taskbar-docked ping pill (respects Dark / Light / System theme,
-/// pause state, alert blink animation, and update notification badge).
+/// Renders the ultra-compact Taskbar-docked ping pill (status dot + latency + host,
+/// no histogram bars so it stays minimal; click to open the full history dashboard).
 pub unsafe fn draw_bar(hdc: HDC, state: &AppState) {
     let pal = state.palette();
     let host = &state.current_target().host;
@@ -28,21 +28,21 @@ pub unsafe fn draw_bar(hdc: HDC, state: &AppState) {
     } else {
         pal.border
     };
-    let dot_radius = if blink_on { 5 } else { 4 };
+    let dot_radius = if blink_on { 4 } else { 3 };
 
     unsafe {
-        fill_round_rect(hdc, RECT::new(0, 0, BAR_W, BAR_H), 12, bg, border);
-        draw_dot(hdc, 13, 19, dot_radius, accent);
+        fill_round_rect(hdc, RECT::new(0, 0, BAR_W, BAR_H), 10, bg, border);
+        draw_dot(hdc, 11, BAR_H / 2, dot_radius, accent);
     }
 
-    let big_font = unsafe { create_ui_font(16, FW_BOLD) };
-    let small_font = unsafe { create_ui_font(10, FW_NORMAL) };
+    let big_font = unsafe { create_ui_font(13, FW_BOLD) };
+    let small_font = unsafe { create_ui_font(9, FW_NORMAL) };
 
     unsafe {
         draw_text(
             hdc,
             &ping_text,
-            RECT::new(23, 3, 96, 23),
+            RECT::new(19, 2, BAR_W - 6, 18),
             big_font,
             accent,
             DT_LEFT,
@@ -50,39 +50,16 @@ pub unsafe fn draw_bar(hdc: HDC, state: &AppState) {
         draw_text(
             hdc,
             host,
-            RECT::new(23, 21, 96, 34),
+            RECT::new(19, 17, BAR_W - 6, BAR_H - 3),
             small_font,
             pal.text_muted,
             DT_LEFT,
         );
     }
 
-    let max_bars = 11usize;
-    let start = state.history.len().saturating_sub(max_bars);
-    let base_x = 98;
-    let bottom_y = 30;
-    let max_h = 20.0f32;
-
-    for (i, sample) in state.history[start..].iter().enumerate() {
-        let (h, col) = match sample {
-            Some(ms) => {
-                let norm = (*ms as f32 / 250.0).clamp(0.18, 1.0);
-                ((max_h * norm) as i32, pal.color_for_ms(*ms))
-            }
-            None => (max_h as i32, pal.red),
-        };
-        let x = base_x + (i as i32) * 3;
-        let bar_rect = RECT::new(x, bottom_y - h, x + 2, bottom_y);
-        let b = unsafe { CreateSolidBrush(col) };
-        unsafe {
-            FillRect(hdc, &bar_rect, b);
-            DeleteObject(b);
-        }
-    }
-
     if matches!(state.update_state, UpdateState::Available(_)) {
         unsafe {
-            draw_dot(hdc, BAR_W - 7, 7, 3, pal.border_active);
+            draw_dot(hdc, BAR_W - 6, 6, 2, pal.border_active);
         }
     }
 

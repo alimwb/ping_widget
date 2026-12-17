@@ -9,10 +9,21 @@ use crate::storage::{RunMode, current_run_mode};
 use crate::updater::{self, CURRENT_VERSION, UpdateInfo, UpdateState};
 use ffi::*;
 use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use ui::popup::PopupAction;
+
+static MENU_OPEN: AtomicBool = AtomicBool::new(false);
+static MODAL_OPEN: AtomicBool = AtomicBool::new(false);
+
+fn show_modal_box(title: &str, text: &str, flags: u32) -> i32 {
+    MODAL_OPEN.store(true, Ordering::Relaxed);
+    let res = show_message_box(title, text, flags);
+    MODAL_OPEN.store(false, Ordering::Relaxed);
+    res
+}
 
 const TIMER_ZORDER: usize = 1;
 const TIMER_BLINK: usize = 2;
@@ -33,6 +44,7 @@ struct AppRuntime {
     state: Arc<Mutex<AppState>>,
     bar_hwnd: usize,
     popup_hwnd: usize,
+    popup_closed_at: Mutex<Option<Instant>>,
 }
 
 static RUNTIME: OnceLock<AppRuntime> = OnceLock::new();
@@ -42,6 +54,9 @@ fn runtime() -> &'static AppRuntime {
 }
 
 unsafe fn keep_on_taskbar(hwnd: HWND) {
+    if MENU_OPEN.load(Ordering::Relaxed) {
+        return;
+    }
     let auto_dock = runtime().state.lock().unwrap().auto_dock;
     if auto_dock {
         let (x, y) = unsafe { compute_taskbar_pos_for(hwnd) };
@@ -210,19 +225,38 @@ unsafe fn show_bar_context_menu(hwnd: HWND) {
     unsafe { AppendMenuW(menu, MF_STRING, CMD_EXIT, exit_w.as_ptr()) };
 
     let mut pt = POINT { x: 0, y: 0 };
+    let mut bar_rect = RECT::new(0, 0, 0, 0);
     unsafe {
+        if popup_visible {
+            set_popup_visible(false);
+        }
         GetCursorPos(&mut pt);
+        GetWindowRect(hwnd, &mut bar_rect);
+
+        // Anchor the menu cleanly above the pill (or below if near the top edge of its monitor)
+        // and pause the TOPMOST z-order timer so the bar never covers the menu.
+        let work = monitor_work_area(hwnd);
+        let (menu_y, align_flag) = if bar_rect.top - work.top > 240 {
+            (bar_rect.top - 4, TPM_BOTTOMALIGN)
+        } else {
+            (bar_rect.bottom + 4, TPM_TOPALIGN)
+        };
+
+        MENU_OPEN.store(true, Ordering::Relaxed);
+        KillTimer(hwnd, TIMER_ZORDER);
         SetForegroundWindow(hwnd);
         TrackPopupMenu(
             menu,
-            TPM_RIGHTBUTTON | TPM_BOTTOMALIGN,
+            TPM_RIGHTBUTTON | align_flag,
             pt.x,
-            pt.y,
+            menu_y,
             0,
             hwnd,
             null(),
         );
         DestroyMenu(menu);
+        MENU_OPEN.store(false, Ordering::Relaxed);
+        SetTimer(hwnd, TIMER_ZORDER, 200, null());
     }
 }
 
@@ -296,8 +330,15 @@ unsafe extern "system" fn bar_wnd_proc(
                     unsafe { set_popup_visible(true) };
                 }
             } else {
-                let next_visible = !runtime().state.lock().unwrap().popup_visible;
-                unsafe { set_popup_visible(next_visible) };
+                let recently_closed = runtime()
+                    .popup_closed_at
+                    .lock()
+                    .unwrap()
+                    .is_some_and(|t| t.elapsed() < Duration::from_millis(200));
+                if !recently_closed {
+                    let next_visible = !runtime().state.lock().unwrap().popup_visible;
+                    unsafe { set_popup_visible(next_visible) };
+                }
             }
             0
         }
@@ -369,6 +410,16 @@ unsafe extern "system" fn popup_wnd_proc(
 ) -> LRESULT {
     match msg {
         WM_ERASEBKGND => 1,
+        WM_ACTIVATE => {
+            if (wparam & 0xFFFF) == WA_INACTIVE
+                && !MODAL_OPEN.load(Ordering::Relaxed)
+                && runtime().state.lock().unwrap().popup_visible
+            {
+                *runtime().popup_closed_at.lock().unwrap() = Some(Instant::now());
+                unsafe { set_popup_visible(false) };
+            }
+            0
+        }
         WM_PAINT => {
             unsafe {
                 ui::paint_double_buffered(hwnd, POPUP_W, POPUP_H, |hdc| {
@@ -555,7 +606,7 @@ unsafe extern "system" fn popup_wnd_proc(
 }
 
 fn trigger_interactive_install(bar_hwnd: HWND) {
-    let ans = show_message_box(
+    let ans = show_modal_box(
         "Install Ping Widget",
         "Install Ping Widget for your Windows account?\n\n\
          - Copies to AppData\\Local\\Programs\\PingWidget\n\
@@ -569,7 +620,7 @@ fn trigger_interactive_install(bar_hwnd: HWND) {
     }
     match install::install_to_system(true) {
         Ok(dest_exe) => {
-            show_message_box(
+            show_modal_box(
                 "Ping Widget Installed",
                 &format!(
                     "Ping Widget has been installed successfully!\n\nLocation: {}\nRun at Startup: Enabled\n\nLaunching the installed copy now...",
@@ -581,7 +632,7 @@ fn trigger_interactive_install(bar_hwnd: HWND) {
             unsafe { DestroyWindow(bar_hwnd) };
         }
         Err(err) => {
-            show_message_box("Install Failed", &err, MB_OK | MB_ICONINFORMATION);
+            show_modal_box("Install Failed", &err, MB_OK | MB_ICONINFORMATION);
         }
     }
 }
@@ -606,7 +657,7 @@ fn spawn_update_check(notify_result: bool) {
                 state.lock().unwrap().update_state = UpdateState::Available(info);
                 unsafe { PostMessageW(bar_addr as HWND, WM_PING_UPDATE, 0, 0) };
                 if notify_result {
-                    show_message_box(
+                    show_modal_box(
                         "Update Available",
                         &format!(
                             "Ping Widget v{ver} is available (you have v{CURRENT_VERSION}).\n\nClick \"Update v{ver}\" in the dashboard or right-click menu to install it now."
@@ -619,7 +670,7 @@ fn spawn_update_check(notify_result: bool) {
                 state.lock().unwrap().update_state = UpdateState::UpToDate;
                 unsafe { PostMessageW(bar_addr as HWND, WM_PING_UPDATE, 0, 0) };
                 if notify_result {
-                    show_message_box(
+                    show_modal_box(
                         "Up to Date",
                         &format!("You are already running the latest version (v{CURRENT_VERSION})."),
                         MB_OK | MB_ICONINFORMATION,
@@ -630,7 +681,7 @@ fn spawn_update_check(notify_result: bool) {
                 state.lock().unwrap().update_state = UpdateState::Error(err.clone());
                 unsafe { PostMessageW(bar_addr as HWND, WM_PING_UPDATE, 0, 0) };
                 if notify_result {
-                    show_message_box(
+                    show_modal_box(
                         "Update Check Failed",
                         &format!("Could not check for updates:\n{err}"),
                         MB_OK | MB_ICONINFORMATION,
@@ -648,7 +699,7 @@ fn trigger_update_action(bar_hwnd: HWND) {
     match current_state {
         UpdateState::Checking | UpdateState::Downloading(_) => {}
         UpdateState::Available(info) => {
-            let ans = show_message_box(
+            let ans = show_modal_box(
                 "Update Ping Widget",
                 &format!(
                     "Update Ping Widget from v{CURRENT_VERSION} to v{}?\n\n\
@@ -679,7 +730,7 @@ fn trigger_update_action(bar_hwnd: HWND) {
                 Err(err) => {
                     state.lock().unwrap().update_state = UpdateState::Error(err.clone());
                     unsafe { PostMessageW(bar_addr as HWND, WM_PING_UPDATE, 0, 0) };
-                    show_message_box(
+                    show_modal_box(
                         "Update Failed",
                         &format!("Could not install update v{}:\n\n{err}", info.version),
                         MB_OK | MB_ICONINFORMATION,
@@ -728,8 +779,8 @@ fn render_demo_screenshots(out_dir: &std::path::Path) -> Result<(), String> {
     demo.status = PingStatus::Online(43);
 
     let update_preview = UpdateInfo {
-        version: "0.4.4".to_string(),
-        tag: "v0.4.4".to_string(),
+        version: "0.4.6".to_string(),
+        tag: "v0.4.6".to_string(),
         asset_name: "ping-widget-windows-x86_64-portable.zip".to_string(),
         asset_url: String::new(),
         checksums_url: String::new(),
@@ -953,7 +1004,7 @@ pub fn run() {
             null_mut(),
         );
 
-        let bar_rgn = CreateRoundRectRgn(0, 0, BAR_W + 1, BAR_H + 1, 12, 12);
+        let bar_rgn = CreateRoundRectRgn(0, 0, BAR_W + 1, BAR_H + 1, 10, 10);
         SetWindowRgn(bar_hwnd, bar_rgn, 1);
         SetLayeredWindowAttributes(bar_hwnd, 0, 244, LWA_ALPHA);
         SetTimer(bar_hwnd, TIMER_ZORDER, 200, null());
@@ -984,6 +1035,7 @@ pub fn run() {
             state: Arc::clone(&state),
             bar_hwnd: bar_hwnd as usize,
             popup_hwnd: popup_hwnd as usize,
+            popup_closed_at: Mutex::new(None),
         });
 
         // Background dual-ping + multi-server worker thread
