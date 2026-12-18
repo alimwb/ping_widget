@@ -517,13 +517,29 @@ pub fn download_and_verify_asset(info: &UpdateInfo) -> Result<(PathBuf, PathBuf)
 pub fn download_and_apply_windows_update(info: &UpdateInfo) -> Result<(), String> {
     let (staging_dir, asset_path) = download_and_verify_asset(info)?;
     let ps_esc = |s: &str| s.replace('\'', "''");
+    let pid = std::process::id();
+    let current_exe =
+        std::env::current_exe().map_err(|e| format!("Cannot locate running executable: {e}"))?;
+    let cur_esc = ps_esc(&current_exe.display().to_string());
+    let work_esc = current_exe
+        .parent()
+        .map(|p| ps_esc(&p.display().to_string()))
+        .unwrap_or_default();
+    let stage_esc = ps_esc(&staging_dir.display().to_string());
 
     if info.asset_name.ends_with("-setup.exe") {
-        // Inno Setup upgrade: silently upgrades binary, registry version, and relaunches.
+        // Wait for the running app to exit cleanly, run Inno Setup silently, then ensure relaunch.
         let setup_esc = ps_esc(&asset_path.display().to_string());
         let script = format!(
-            "Start-Sleep -Seconds 1; \
-             Start-Process -FilePath '{setup_esc}' -ArgumentList '/SILENT','/CLOSEAPPLICATIONS','/RESTARTAPPLICATIONS'"
+            "Wait-Process -Id {pid} -Timeout 15 -ErrorAction SilentlyContinue; \
+             Start-Sleep -Milliseconds 300; \
+             Start-Process -FilePath '{setup_esc}' -ArgumentList '/SILENT','/NORESTART','/CLOSEAPPLICATIONS' -Wait; \
+             Start-Sleep -Milliseconds 500; \
+             if (-not (Get-Process -Name ping_widget -ErrorAction SilentlyContinue)) {{ \
+               Start-Process -FilePath '{cur_esc}' -WorkingDirectory '{work_esc}' \
+             }}; \
+             Start-Sleep -Seconds 2; \
+             Remove-Item -LiteralPath '{stage_esc}' -Recurse -Force -ErrorAction SilentlyContinue"
         );
         Command::new("powershell")
             .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
@@ -554,22 +570,19 @@ pub fn download_and_apply_windows_update(info: &UpdateInfo) -> Result<(), String
         return Err("Updated ping_widget.exe was not found in archive".to_string());
     }
 
-    let current_exe =
-        std::env::current_exe().map_err(|e| format!("Cannot locate running executable: {e}"))?;
-    let cur_esc = ps_esc(&current_exe.display().to_string());
     let new_esc = ps_esc(&new_exe.display().to_string());
-    let stage_esc = ps_esc(&staging_dir.display().to_string());
     let ver_esc = ps_esc(&info.version);
 
     let swap_script = format!(
-        "Start-Sleep -Milliseconds 1200; \
-         for ($i = 0; $i -lt 25; $i++) {{ \
+        "Wait-Process -Id {pid} -Timeout 15 -ErrorAction SilentlyContinue; \
+         Start-Sleep -Milliseconds 300; \
+         for ($i = 0; $i -lt 30; $i++) {{ \
            try {{ Copy-Item -LiteralPath '{new_esc}' -Destination '{cur_esc}' -Force -ErrorAction Stop; break }} \
            catch {{ Start-Sleep -Milliseconds 250 }} \
          }}; \
          $regPath = 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\PingWidget'; \
          if (Test-Path $regPath) {{ Set-ItemProperty -Path $regPath -Name 'DisplayVersion' -Value '{ver_esc}' -ErrorAction SilentlyContinue }}; \
-         Start-Process -FilePath '{cur_esc}'; \
+         Start-Process -FilePath '{cur_esc}' -WorkingDirectory '{work_esc}'; \
          Start-Sleep -Seconds 2; \
          Remove-Item -LiteralPath '{stage_esc}' -Recurse -Force -ErrorAction SilentlyContinue"
     );
