@@ -87,8 +87,43 @@ jobs:
 
   build-macos:
     name: Build (macOS arm64 + x86_64)
-    runs-on: macos-15
-    timeout-minutes: 45
+    runs-on: macos-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install Rust targets
+        run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+
+      - name: Run tests
+        run: cargo test --verbose
+
+      - name: Build and package macOS arm64 + x86_64
+        shell: bash
+        run: |
+          mkdir -p dist/out
+          for pair in "aarch64-apple-darwin:ping-widget-macos-arm64" "x86_64-apple-darwin:ping-widget-macos-x86_64"; do
+            target="${pair%%:*}"
+            asset="${pair##*:}"
+            cargo build --release --target "$target" --verbose
+            rm -rf dist/pkg
+            mkdir -p dist/pkg
+            cp "target/$target/release/ping_widget" dist/pkg/
+            cp README.md LICENSE dist/pkg/
+            tar -czf "dist/out/${asset}.tar.gz" -C dist/pkg .
+          done
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: ping-widget-macos
+          path: dist/out/*
+
+  build-macos-retry:
+    name: Build (macOS retry on queue timeout)
+    needs: build-macos
+    if: needs.build-macos.result == 'cancelled'
+    runs-on: macos-latest
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -124,8 +159,8 @@ jobs:
     permissions:
       contents: write
     name: Publish GitHub Release
-    needs: [build-core, build-macos]
-    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [build-core, build-macos, build-macos-retry]
+    if: always() && needs.build-core.result == 'success' && (needs.build-macos.result == 'success' || needs.build-macos-retry.result == 'success') && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
       - name: Download all artifacts
