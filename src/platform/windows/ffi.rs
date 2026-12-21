@@ -87,6 +87,12 @@ pub const MB_ICONQUESTION: u32 = 0x0000_0020;
 pub const IDYES: i32 = 6;
 pub const MONITOR_DEFAULTTONEAREST: u32 = 2;
 pub const MONITORINFOF_PRIMARY: u32 = 1;
+pub const SMTO_ABORTIFHUNG: u32 = 0x0002;
+
+pub const CODEX_SWITCHER_CLASS: &str = "CodexSwitcherTaskbarBarClass";
+pub const TASKBAR_SYNC_MSG_NAME: &str = "AlimwbTaskbarWidgetsSync_v1";
+pub const TASKBAR_QUERY_AUTODOCK_MSG_NAME: &str = "AlimwbTaskbarWidgetAutoDock_v1";
+pub const WIDGET_GAP: i32 = 8;
 
 // ---------------- Win32 Types ----------------
 pub type HWND = *mut c_void;
@@ -330,6 +336,17 @@ unsafe extern "system" {
     pub fn MessageBoxW(hwnd: HWND, lp_text: *const u16, lp_caption: *const u16, u_type: u32) -> i32;
     pub fn MonitorFromWindow(hwnd: HWND, dw_flags: u32) -> HMONITOR;
     pub fn GetMonitorInfoW(hmonitor: HMONITOR, lpmi: *mut MONITORINFO) -> i32;
+    pub fn IsWindowVisible(hwnd: HWND) -> i32;
+    pub fn RegisterWindowMessageW(lp_string: *const u16) -> u32;
+    pub fn SendMessageTimeoutW(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+        fu_flags: u32,
+        u_timeout: u32,
+        lpdw_result: *mut usize,
+    ) -> LRESULT;
 }
 
 #[link(name = "gdi32")]
@@ -803,7 +820,88 @@ unsafe fn get_monitor_info(hwnd: HWND) -> Option<MONITORINFO> {
     }
 }
 
-pub unsafe fn compute_taskbar_pos() -> (i32, i32) {
+fn rects_intersect(a: RECT, b: RECT) -> bool {
+    a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top
+}
+
+/// Notifies a companion taskbar widget asynchronously so it re-docks without delay or flicker.
+pub fn notify_peer_widget(class_name: &str, sync_msg: u32) {
+    if sync_msg == 0 {
+        return;
+    }
+    let cls = to_wide(class_name);
+    let hwnd = unsafe { FindWindowW(cls.as_ptr(), null()) };
+    if !hwnd.is_null() {
+        unsafe { PostMessageW(hwnd, sync_msg, 0, 0) };
+    }
+}
+
+/// Returns the screen rect of `codex-switcher` ONLY when it is visible AND manually pinned
+/// (`auto_dock == false`, replying `2` to `TASKBAR_QUERY_AUTODOCK_MSG_NAME`).
+/// When `codex-switcher` is auto-docking (`1`), `ping_widget` keeps Slot 0 (rightmost) and
+/// notifies `codex-switcher` so it sits cleanly 8px to the left with zero oscillation.
+pub unsafe fn find_pinned_codex_rect(query_msg: u32) -> Option<RECT> {
+    if query_msg == 0 {
+        return None;
+    }
+    let cls = to_wide(CODEX_SWITCHER_CLASS);
+    let hwnd = unsafe { FindWindowW(cls.as_ptr(), null()) };
+    if hwnd.is_null() || unsafe { IsWindowVisible(hwnd) } == 0 {
+        return None;
+    }
+    let mut mode: usize = 0;
+    let ok = unsafe {
+        SendMessageTimeoutW(hwnd, query_msg, 0, 0, SMTO_ABORTIFHUNG, 50, &mut mode)
+    };
+    if ok == 0 || mode != 2 {
+        return None;
+    }
+    let mut rc = RECT::new(0, 0, 0, 0);
+    if unsafe { GetWindowRect(hwnd, &mut rc) } != 0 && rc.right > rc.left && rc.bottom > rc.top {
+        Some(rc)
+    } else {
+        None
+    }
+}
+
+/// Pure interval collision resolver: adjusts `desired_x` so `[x, x + bar_w]` never overlaps
+/// `peer` (keeping at least `gap` px separation) while staying inside `[min_x, max_x]` on the
+/// same horizontal taskbar band.
+pub fn resolve_non_overlapping_x(
+    desired_x: i32,
+    bar_w: i32,
+    y: i32,
+    bar_h: i32,
+    min_x: i32,
+    max_x: i32,
+    peer: Option<RECT>,
+    gap: i32,
+) -> i32 {
+    let clamped_max = max_x.max(min_x);
+    let x = desired_x.clamp(min_x, clamped_max);
+    let Some(p) = peer else {
+        return x;
+    };
+
+    let vert_overlap = y < p.bottom + 6 && (y + bar_h) > p.top - 6;
+    if !vert_overlap {
+        return x;
+    }
+
+    let horiz_conflict = x < p.right + gap && (x + bar_w + gap) > p.left;
+    if !horiz_conflict {
+        return x;
+    }
+
+    let left_slot = p.left - bar_w - gap;
+    if left_slot >= min_x {
+        left_slot.min(clamped_max)
+    } else {
+        (p.right + gap).clamp(min_x, clamped_max)
+    }
+}
+
+pub unsafe fn compute_taskbar_pos(query_msg: u32) -> (i32, i32) {
     let tb_class = to_wide("Shell_TrayWnd");
     let tray_class = to_wide("TrayNotifyWnd");
 
@@ -816,43 +914,79 @@ pub unsafe fn compute_taskbar_pos() -> (i32, i32) {
     unsafe { GetWindowRect(tb_hwnd, &mut tb_rect) };
 
     let tray_hwnd = unsafe { FindWindowExW(tb_hwnd, null_mut(), tray_class.as_ptr(), null()) };
-    let x = if !tray_hwnd.is_null() {
+    let right_anchor = if !tray_hwnd.is_null() {
         let mut tray_rect = RECT::new(0, 0, 0, 0);
         unsafe { GetWindowRect(tray_hwnd, &mut tray_rect) };
-        (tray_rect.left - BAR_W - 8).max(tb_rect.left + 8)
+        tray_rect.left
     } else {
-        tb_rect.right - BAR_W - 180
+        tb_rect.right - 180
     };
 
+    let min_x = tb_rect.left + WIDGET_GAP;
+    let max_x = (tb_rect.right - BAR_W - WIDGET_GAP).max(min_x);
+    let desired_x = (right_anchor - BAR_W - WIDGET_GAP).clamp(min_x, max_x);
     let tb_h = tb_rect.bottom - tb_rect.top;
     let y = tb_rect.top + (tb_h - BAR_H) / 2;
+
+    let pinned_peer = unsafe { find_pinned_codex_rect(query_msg) };
+    let x = resolve_non_overlapping_x(desired_x, BAR_W, y, BAR_H, min_x, max_x, pinned_peer, WIDGET_GAP);
     (x, y)
 }
 
-/// Computes the taskbar docking position on whichever monitor `bar_hwnd` currently resides on.
-pub unsafe fn compute_taskbar_pos_for(bar_hwnd: HWND) -> (i32, i32) {
+/// Computes the taskbar docking position on whichever monitor `bar_hwnd` currently resides on,
+/// matching `codex-switcher`'s exact secondary taskbar alignment and respecting any manually
+/// pinned peer widget.
+pub unsafe fn compute_taskbar_pos_for(bar_hwnd: HWND, query_msg: u32) -> (i32, i32) {
     if let Some(mi) = unsafe { get_monitor_info(bar_hwnd) } {
         if (mi.dw_flags & MONITORINFOF_PRIMARY) != 0 {
-            return unsafe { compute_taskbar_pos() };
+            return unsafe { compute_taskbar_pos(query_msg) };
         }
-        let bottom_tb = mi.rc_monitor.bottom - mi.rc_work.bottom;
-        if bottom_tb >= BAR_H {
-            let x = (mi.rc_work.right - BAR_W - 120).max(mi.rc_work.left + 8);
-            let y = mi.rc_work.bottom + (bottom_tb - BAR_H) / 2;
-            return (x, y);
+
+        // Prefer matching `Shell_SecondaryTrayWnd` for exact vertical alignment with secondary taskbar.
+        let sec_class = to_wide("Shell_SecondaryTrayWnd");
+        let mut cur = unsafe { FindWindowExW(null_mut(), null_mut(), sec_class.as_ptr(), null()) };
+        let mut sec_rect: Option<RECT> = None;
+        while !cur.is_null() {
+            let mut rc = RECT::new(0, 0, 0, 0);
+            if unsafe { GetWindowRect(cur, &mut rc) } != 0 && rects_intersect(rc, mi.rc_monitor) {
+                sec_rect = Some(rc);
+                break;
+            }
+            cur = unsafe { FindWindowExW(null_mut(), cur, sec_class.as_ptr(), null()) };
         }
-        let top_tb = mi.rc_work.top - mi.rc_monitor.top;
-        if top_tb >= BAR_H {
-            let x = (mi.rc_work.right - BAR_W - 120).max(mi.rc_work.left + 8);
-            let y = mi.rc_monitor.top + (top_tb - BAR_H) / 2;
-            return (x, y);
-        }
-        return (
-            (mi.rc_work.right - BAR_W - 12).max(mi.rc_work.left + 8),
-            (mi.rc_work.bottom - BAR_H - 12).max(mi.rc_work.top + 8),
-        );
+
+        let (min_x, max_x, desired_x, y) = if let Some(tb) = sec_rect {
+            let tb_h = tb.bottom - tb.top;
+            let y = tb.top + (tb_h - BAR_H) / 2;
+            let min_x = tb.left + WIDGET_GAP;
+            let max_x = (tb.right - BAR_W - WIDGET_GAP).max(min_x);
+            let desired_x = (tb.right - 116 - BAR_W - WIDGET_GAP).clamp(min_x, max_x);
+            (min_x, max_x, desired_x, y)
+        } else {
+            let bottom_tb = mi.rc_monitor.bottom - mi.rc_work.bottom;
+            let top_tb = mi.rc_work.top - mi.rc_monitor.top;
+            let y = if bottom_tb >= BAR_H {
+                mi.rc_work.bottom + (bottom_tb - BAR_H) / 2
+            } else if top_tb >= BAR_H {
+                mi.rc_monitor.top + (top_tb - BAR_H) / 2
+            } else {
+                (mi.rc_work.bottom - BAR_H - WIDGET_GAP).max(mi.rc_work.top + WIDGET_GAP)
+            };
+            let min_x = mi.rc_work.left + WIDGET_GAP;
+            let max_x = (mi.rc_work.right - BAR_W - WIDGET_GAP).max(min_x);
+            let desired_x = if bottom_tb >= BAR_H || top_tb >= BAR_H {
+                (mi.rc_work.right - 116 - BAR_W - WIDGET_GAP).clamp(min_x, max_x)
+            } else {
+                (mi.rc_work.right - BAR_W - 12).clamp(min_x, max_x)
+            };
+            (min_x, max_x, desired_x, y)
+        };
+
+        let pinned_peer = unsafe { find_pinned_codex_rect(query_msg) };
+        let x = resolve_non_overlapping_x(desired_x, BAR_W, y, BAR_H, min_x, max_x, pinned_peer, WIDGET_GAP);
+        return (x, y);
     }
-    unsafe { compute_taskbar_pos() }
+    unsafe { compute_taskbar_pos(query_msg) }
 }
 
 /// Pure multi-monitor popup placement relative to `bar_rect` inside the monitor's `work` area.
@@ -896,7 +1030,10 @@ pub unsafe fn compute_popup_pos(bar_hwnd: HWND) -> (i32, i32) {
 
 #[cfg(test)]
 mod tests {
-    use super::{RECT, compute_popup_pos_in_work_area, decode_clipboard_text};
+    use super::{
+        RECT, WIDGET_GAP, compute_popup_pos_in_work_area, decode_clipboard_text,
+        resolve_non_overlapping_x,
+    };
     use crate::config::{BAR_H, BAR_W, POPUP_H, POPUP_W};
 
     #[test]
@@ -958,5 +1095,36 @@ mod tests {
         let (x, y) = compute_popup_pos_in_work_area(bar, work);
         assert!(x >= work.left + 12 && x + POPUP_W <= work.right - 12);
         assert_eq!(y, bar.bottom + 10);
+    }
+
+    #[test]
+    fn avoids_pinned_codex_switcher_with_exact_gap() {
+        let codex_pinned = RECT::new(1584, 1040, 1712, 1072);
+        let x = resolve_non_overlapping_x(
+            1628,
+            BAR_W,
+            1040,
+            BAR_H,
+            8,
+            1828,
+            Some(codex_pinned),
+            WIDGET_GAP,
+        );
+        assert_eq!(x, codex_pinned.left - BAR_W - WIDGET_GAP);
+        assert_eq!(codex_pinned.left - (x + BAR_W), WIDGET_GAP);
+    }
+
+    #[test]
+    fn ignores_peer_on_other_monitor_or_different_vertical_band() {
+        let codex_other_mon = RECT::new(3500, 1040, 3628, 1072);
+        assert_eq!(
+            resolve_non_overlapping_x(1628, BAR_W, 1040, BAR_H, 8, 1828, Some(codex_other_mon), WIDGET_GAP),
+            1628
+        );
+        let codex_top = RECT::new(1600, 8, 1728, 40);
+        assert_eq!(
+            resolve_non_overlapping_x(1628, BAR_W, 1040, BAR_H, 8, 1828, Some(codex_top), WIDGET_GAP),
+            1628
+        );
     }
 }

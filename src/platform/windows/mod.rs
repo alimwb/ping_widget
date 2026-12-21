@@ -44,6 +44,8 @@ struct AppRuntime {
     state: Arc<Mutex<AppState>>,
     bar_hwnd: usize,
     popup_hwnd: usize,
+    sync_msg: u32,
+    query_autodock_msg: u32,
     popup_closed_at: Mutex<Option<Instant>>,
 }
 
@@ -57,19 +59,45 @@ unsafe fn keep_on_taskbar(hwnd: HWND) {
     if MENU_OPEN.load(Ordering::Relaxed) {
         return;
     }
-    let auto_dock = runtime().state.lock().unwrap().auto_dock;
+    let rt = runtime();
+    let auto_dock = rt.state.lock().unwrap().auto_dock;
     if auto_dock {
-        let (x, y) = unsafe { compute_taskbar_pos_for(hwnd) };
-        unsafe {
-            SetWindowPos(
-                hwnd,
-                HWND_TOPMOST as HWND,
-                x,
-                y,
-                BAR_W,
-                BAR_H,
-                SWP_NOACTIVATE | SWP_SHOWWINDOW,
-            );
+        let mut cur = RECT::new(0, 0, 0, 0);
+        let has_cur = unsafe { GetWindowRect(hwnd, &mut cur) } != 0;
+        let (x, y) = unsafe { compute_taskbar_pos_for(hwnd, rt.query_autodock_msg) };
+        let unchanged = has_cur
+            && cur.left == x
+            && cur.top == y
+            && (cur.right - cur.left) == BAR_W
+            && (cur.bottom - cur.top) == BAR_H;
+        if unchanged {
+            unsafe {
+                SetWindowPos(
+                    hwnd,
+                    HWND_TOPMOST as HWND,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+            }
+        } else {
+            unsafe {
+                SetWindowPos(
+                    hwnd,
+                    HWND_TOPMOST as HWND,
+                    x,
+                    y,
+                    BAR_W,
+                    BAR_H,
+                    SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                );
+            }
+            if rt.state.lock().unwrap().popup_visible {
+                unsafe { set_popup_visible(true) };
+            }
+            notify_peer_widget(CODEX_SWITCHER_CLASS, rt.sync_msg);
         }
     } else {
         unsafe {
@@ -266,6 +294,17 @@ unsafe extern "system" fn bar_wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if let Some(rt) = RUNTIME.get() {
+        if msg == rt.query_autodock_msg && rt.query_autodock_msg != 0 {
+            let auto = rt.state.lock().unwrap().auto_dock;
+            return if auto { 1 } else { 2 };
+        }
+        if msg == rt.sync_msg && rt.sync_msg != 0 {
+            unsafe { keep_on_taskbar(hwnd) };
+            return 0;
+        }
+    }
+
     match msg {
         WM_ERASEBKGND => 1,
         WM_SETTINGCHANGE => {
@@ -329,6 +368,7 @@ unsafe extern "system" fn bar_wnd_proc(
                 if runtime().state.lock().unwrap().popup_visible {
                     unsafe { set_popup_visible(true) };
                 }
+                notify_peer_widget(CODEX_SWITCHER_CLASS, runtime().sync_msg);
             } else {
                 let recently_closed = runtime()
                     .popup_closed_at
@@ -382,6 +422,7 @@ unsafe extern "system" fn bar_wnd_proc(
             } else if cmd == CMD_SNAP {
                 runtime().state.lock().unwrap().auto_dock = true;
                 unsafe { keep_on_taskbar(hwnd) };
+                notify_peer_widget(CODEX_SWITCHER_CLASS, runtime().sync_msg);
             } else if cmd >= CMD_SERVER_BASE {
                 let idx = cmd - CMD_SERVER_BASE;
                 runtime().state.lock().unwrap().switch_target(idx);
@@ -393,6 +434,8 @@ unsafe extern "system" fn bar_wnd_proc(
             unsafe {
                 KillTimer(hwnd, TIMER_ZORDER);
                 KillTimer(hwnd, TIMER_BLINK);
+                ShowWindow(hwnd, SW_HIDE);
+                notify_peer_widget(CODEX_SWITCHER_CLASS, runtime().sync_msg);
                 DestroyWindow(runtime().popup_hwnd as HWND);
                 PostQuitMessage(0);
             }
@@ -987,7 +1030,12 @@ pub fn run() {
             lpsz_class_name: popup_class.as_ptr(),
         });
 
-        let (bar_x, bar_y) = compute_taskbar_pos();
+        let sync_msg_w = to_wide(TASKBAR_SYNC_MSG_NAME);
+        let sync_msg = RegisterWindowMessageW(sync_msg_w.as_ptr());
+        let query_msg_w = to_wide(TASKBAR_QUERY_AUTODOCK_MSG_NAME);
+        let query_autodock_msg = RegisterWindowMessageW(query_msg_w.as_ptr());
+
+        let (bar_x, bar_y) = compute_taskbar_pos(query_autodock_msg);
         let bar_title = to_wide("Ping Monitor");
         let bar_hwnd = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_NOACTIVATE,
@@ -1035,8 +1083,13 @@ pub fn run() {
             state: Arc::clone(&state),
             bar_hwnd: bar_hwnd as usize,
             popup_hwnd: popup_hwnd as usize,
+            sync_msg,
+            query_autodock_msg,
             popup_closed_at: Mutex::new(None),
         });
+
+        // Immediately inform Codex Switcher (if open) so it slides beside us with zero overlap flash.
+        notify_peer_widget(CODEX_SWITCHER_CLASS, sync_msg);
 
         // Background dual-ping + multi-server worker thread
         let bar_addr = bar_hwnd as usize;
